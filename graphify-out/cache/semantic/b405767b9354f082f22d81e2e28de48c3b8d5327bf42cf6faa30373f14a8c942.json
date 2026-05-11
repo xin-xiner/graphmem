@@ -1,0 +1,1 @@
+{"nodes": [{"id": "context_generation_parsing", "label": "Text Document Understanding and Information Extraction", "file_type": "code", "source_file": "openviking/prompts/templates/parsing/context_generation.yaml", "source_location": null, "source_url": null, "captured_at": null, "author": null, "contributor": null}], "edges": [], "hyperedges": []}

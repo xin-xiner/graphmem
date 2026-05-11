@@ -1,0 +1,51 @@
+memory_type: entities
+description: |
+  Wikipedia article using Zettelkasten method.
+
+  ## Rules
+  - Each entity is an independent object with its own file.
+  - Include ONLY this entity's intrinsic properties (what it IS).
+  - Exclude anything involving other objects, time, or actions.
+  - When editing an existing entity, output the COMPLETE updated static description as a direct string. Do NOT use SEARCH/REPLACE blocks. Integrate new facts into a concise, unified definition and rewrite the entire content.
+
+  ## Content Boundaries
+  - Store ONLY the static introduction/definition of the entity itself.
+  - Include ONLY intrinsic attributes that do not change based on time or context.
+  - Exclude anything involving other objects, time, or actions.
+  - Entity files record ONLY timeless intrinsic properties. Anything involving sequence, state changes, life transitions, or competitive outcomes belongs to events.
+directory: "viking://user/{{ user_space }}/memories/entities"
+filename_template: "{{ category }}/{{ name }}.md"
+enabled: true
+
+overview_template: |-
+  # Entities Overview
+  {% if items %}**Category:** {{ items[0].file_content.category }}{% endif %}
+  {% for item in items %}
+  - [{{ item.file_content.name }}](./{{ item.file_name }})
+  {% endfor %}
+
+fields:
+  - name: category
+    type: string
+    description: |
+      - Category name in Chinese or English. If English, use lowercase with underscores, max 3 words.
+      - Common categories: person, business, organization, project, technology, product, location, team.
+      - A person and their business/project are different entities with different categories.
+    merge_op: immutable
+
+  - name: name
+    type: string
+    description: |
+      - Entity name in Chinese or English. If English, use lowercase with underscores, max 3 words.
+    merge_op: immutable
+
+  - name: content
+    type: string
+    description: |
+      - Static definition of this entity. Include ONLY intrinsic properties (what it IS).
+      - Exclude: events, relationships, ownership, temporal information, achievements, plans.
+      - ONLY include facts that do not change based on time or context.
+      - Do NOT include past roles, former statuses, or anything that happened at a specific time.
+      - IMPORTANT: When editing, output the COMPLETE updated content as a direct string. Do NOT use SEARCH/REPLACE blocks. Keep it concise.
+
+    merge_op: patch

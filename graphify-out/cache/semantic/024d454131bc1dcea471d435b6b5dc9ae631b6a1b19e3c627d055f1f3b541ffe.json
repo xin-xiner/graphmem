@@ -1,0 +1,1 @@
+{"nodes": [{"id": "strategy_extraction_processing", "label": "Resource Usage Strategy Extraction", "file_type": "code", "source_file": "openviking/prompts/templates/processing/strategy_extraction.yaml", "source_location": null, "source_url": null, "captured_at": null, "author": null, "contributor": null}], "edges": [], "hyperedges": []}

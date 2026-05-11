@@ -1,0 +1,1 @@
+{"nodes": [{"id": "spdlog_cmakelists", "label": "spdlog CMake", "file_type": "code", "source_file": "third_party/spdlog-1.14.1/CMakeLists.txt", "source_location": null, "source_url": null, "captured_at": null, "author": null, "contributor": null}], "edges": [], "hyperedges": []}
