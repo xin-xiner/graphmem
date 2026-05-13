@@ -10,7 +10,7 @@ from typing import List, Optional
 
 from openviking.message import Message
 from openviking.prompts import render_prompt
-from openviking_cli.retrieve.types import ContextType, QueryPlan, TypedQuery
+from openviking_cli.retrieve.types import ContextType, GraphQueryPlan, QueryPlan, TimeRange, TypedQuery
 from openviking_cli.utils.config import get_openviking_config
 from openviking_cli.utils.llm import parse_json_from_response
 from openviking_cli.utils.logger import get_logger
@@ -69,6 +69,17 @@ class IntentAnalyzer:
         if not parsed:
             raise ValueError("Failed to parse intent analysis response")
 
+        # Parse graph_query_plan (for memory context)
+        gqp = parsed.get("graph_query_plan", {})
+        graph_plan = GraphQueryPlan(
+            entities=gqp.get("entities", []),
+            events=gqp.get("events", []),
+            time_range=TimeRange(
+                from_date=gqp.get("time_range", {}).get("from"),
+                to_date=gqp.get("time_range", {}).get("to"),
+            ),
+        )
+
         # Build QueryPlan
         queries = []
         for q in parsed.get("queries", []):
@@ -83,6 +94,7 @@ class IntentAnalyzer:
                     context_type=context_type,
                     intent=q.get("intent", ""),
                     priority=q.get("priority", 3),
+                    graph_query_plan=graph_plan if context_type == ContextType.MEMORY else None,
                 )
             )
 

@@ -207,9 +207,23 @@ template: |
               "intent": "Purpose of the query",
               "priority": 1-5
           }
-      ]
+      ],
+      "graph_query_plan": {
+          "entities": ["Named entities mentioned (only for memory context)"],
+          "events": ["Action phrases or happenings mentioned (only for memory context)"],
+          "time_range": {
+              "from": "YYYY-MM-DD or null",
+              "to": "YYYY-MM-DD or null"
+          }
+      }
   }
   ```
+
+  **Graph Query Plan** (only relevant for `context_type == "memory"`):
+  - `entities`: Named entities (people, organizations, projects, systems). Do NOT include actions/events here.
+  - `events`: Action phrases or happenings mentioned. Extract the event description, not the entity.
+  - `time_range`: Any explicit or implicit time boundaries. Convert relative time to absolute dates when possible.
+  - If context_type is NOT "memory", return empty arrays and null time_range.
 
   **Example Output**:
 

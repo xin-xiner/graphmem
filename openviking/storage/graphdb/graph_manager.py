@@ -91,8 +91,19 @@ class GraphManager:
         updated_at: str = "",
         **kwargs: Any,
     ) -> None:
-        """Upsert an Entity node."""
+        """Upsert an Entity node.
+
+        De-duplicates by name (case-insensitive): if an entity with the same
+        name already exists, reuses its URI to avoid duplicate graph nodes.
+        """
         backend = self._ensure_backend()
+        existing_uri = await self.resolve_entity_uri(name, account_id, user_id)
+        if existing_uri and existing_uri != uri:
+            logger.info(
+                "[GraphManager] Entity '%s' already exists at %s, reusing instead of %s",
+                name, existing_uri, uri,
+            )
+            uri = existing_uri
         await backend.upsert_entity(
             uri=uri,
             name=name,
@@ -116,8 +127,19 @@ class GraphManager:
         created_at: str = "",
         **kwargs: Any,
     ) -> None:
-        """Upsert an Event node."""
+        """Upsert an Event node.
+
+        De-duplicates by title (case-insensitive): if an event with the same
+        title already exists, reuses its URI to avoid duplicate graph nodes.
+        """
         backend = self._ensure_backend()
+        existing_uri = await self.resolve_event_uri(title, account_id, user_id)
+        if existing_uri and existing_uri != uri:
+            logger.info(
+                "[GraphManager] Event '%s' already exists at %s, reusing instead of %s",
+                title, existing_uri, uri,
+            )
+            uri = existing_uri
         await backend.upsert_event(
             uri=uri,
             title=title,
@@ -203,6 +225,26 @@ class GraphManager:
 
         return None
 
+    async def resolve_event_uri(
+        self, title: str, account_id: str = "", user_id: str = ""
+    ) -> Optional[str]:
+        """Resolve an event title to its URI (exact match on title, fallback to case-insensitive)."""
+        backend = self._ensure_backend()
+
+        # Exact match
+        cypher = "MATCH (n:Node:Dialog:Event {name: $title}) RETURN n.uri AS uri LIMIT 1"
+        result = await backend.execute(cypher, {"title": title})
+        if result:
+            return result[0].get("uri")
+
+        # Case-insensitive match
+        cypher = "MATCH (n:Node:Dialog:Event) WHERE lower(n.name) = lower($title) RETURN n.uri AS uri LIMIT 1"
+        result = await backend.execute(cypher, {"title": title})
+        if result:
+            return result[0].get("uri")
+
+        return None
+
     # ------------------------------------------------------------------
     # Query APIs (mirror Server Router needs)
     # ------------------------------------------------------------------
@@ -271,6 +313,111 @@ class GraphManager:
     ) -> Dict[str, Any]:
         backend = self._ensure_backend()
         return await backend.get_stats()
+
+    # ------------------------------------------------------------------
+    # Graph retrieval queries (Phase 1)
+    # ------------------------------------------------------------------
+    async def search_entities(
+        self,
+        keywords: str = "",
+        names: list = None,
+        account_id: str = "",
+        user_id: str = "",
+        limit: int = 50,
+    ) -> list[dict]:
+        backend = self._ensure_backend()
+        return await backend.search_entities(
+            keywords=keywords,
+            names=names or [],
+            account_id=account_id,
+            user_id=user_id,
+            limit=limit,
+        )
+
+    async def search_events(
+        self,
+        keywords: str = "",
+        event_from: str | None = None,
+        event_to: str | None = None,
+        account_id: str = "",
+        user_id: str = "",
+        limit: int = 50,
+    ) -> list[dict]:
+        backend = self._ensure_backend()
+        return await backend.search_events(
+            keywords=keywords,
+            event_from=event_from,
+            event_to=event_to,
+            account_id=account_id,
+            user_id=user_id,
+            limit=limit,
+        )
+
+    async def query_entity_entity(
+        self,
+        entities: list = None,
+        account_id: str = "",
+        user_id: str = "",
+    ) -> list[dict]:
+        backend = self._ensure_backend()
+        return await backend.query_entity_entity(
+            entities=entities or [],
+            account_id=account_id,
+            user_id=user_id,
+        )
+
+    async def search_events_by_participants(
+        self,
+        entities: list = None,
+        keywords: str | None = None,
+        event_from: str | None = None,
+        event_to: str | None = None,
+        account_id: str = "",
+        user_id: str = "",
+        limit: int = 50,
+    ) -> list[dict]:
+        backend = self._ensure_backend()
+        return await backend.search_events_by_participants(
+            entities=entities or [],
+            keywords=keywords,
+            event_from=event_from,
+            event_to=event_to,
+            account_id=account_id,
+            user_id=user_id,
+            limit=limit,
+        )
+
+    async def query_event_event_path(
+        self,
+        event_a: str = "",
+        event_b: str = "",
+        account_id: str = "",
+        user_id: str = "",
+    ) -> list[dict]:
+        backend = self._ensure_backend()
+        return await backend.query_event_event_path(
+            event_a=event_a,
+            event_b=event_b,
+            account_id=account_id,
+            user_id=user_id,
+        )
+
+    async def query_event_event_network(
+        self,
+        keywords: str = "",
+        event_from: str | None = None,
+        event_to: str | None = None,
+        account_id: str = "",
+        user_id: str = "",
+    ) -> list[dict]:
+        backend = self._ensure_backend()
+        return await backend.query_event_event_network(
+            keywords=keywords,
+            event_from=event_from,
+            event_to=event_to,
+            account_id=account_id,
+            user_id=user_id,
+        )
 
     # ------------------------------------------------------------------
     # Batch ops (for queue-based sync)

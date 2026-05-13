@@ -234,6 +234,23 @@ class ThinkingTrace:
 
 
 @dataclass
+class TimeRange:
+    """Time range for graph query filtering."""
+
+    from_date: Optional[str] = None
+    to_date: Optional[str] = None
+
+
+@dataclass
+class GraphQueryPlan:
+    """Structured decomposition of a memory query for graph retrieval."""
+
+    entities: List[str] = field(default_factory=list)
+    events: List[str] = field(default_factory=list)
+    time_range: TimeRange = field(default_factory=TimeRange)
+
+
+@dataclass
 class TypedQuery:
     """
     Query targeting a specific context type.
@@ -244,6 +261,7 @@ class TypedQuery:
         intent: Query intent description
         priority: Priority (1-5, 1 is highest)
         target_directories: Directory URIs located by LLM
+        graph_query_plan: Structured graph query plan (for memory context)
     """
 
     query: str
@@ -251,6 +269,7 @@ class TypedQuery:
     intent: str
     priority: int = 3
     target_directories: List[str] = field(default_factory=list)
+    graph_query_plan: Optional[GraphQueryPlan] = None
 
 
 @dataclass

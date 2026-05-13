@@ -87,17 +87,17 @@ class Neo4jBackend:
         now = _now_iso()
         cypher = """
             MERGE (e:Node:Dialog:Entity {uri: $uri})
-            SET e.name = $name,
-                e.node_type = $node_type,
+            ON CREATE SET e.name = $name,
+                e.created_at = coalesce(e.created_at, $created_at)
+            SET e.node_type = $node_type,
                 e.abstract = $abstract,
                 e.account_id = $account_id,
                 e.user_id = $user_id,
-                e.updated_at = $updated_at,
-                e.created_at = coalesce(e.created_at, $created_at)
+                e.updated_at = $updated_at
         """
         await self.execute(cypher, {
             "uri": uri,
-            "name": name or "",
+            "name": (name or "").strip(),
             "node_type": entity_type or "unknown",
             "abstract": (abstract or "")[:500],
             "account_id": account_id or "",
@@ -121,14 +121,14 @@ class Neo4jBackend:
         now = _now_iso()
         cypher = """
             MERGE (ev:Node:Dialog:Event {uri: $uri})
-            SET ev.name = $title,
-                ev.node_type = "event",
+            ON CREATE SET ev.name = $title,
+                ev.created_at = coalesce(ev.created_at, $created_at)
+            SET ev.node_type = "event",
                 ev.abstract = $abstract,
                 ev.event_date = $event_date,
                 ev.account_id = $account_id,
                 ev.user_id = $user_id,
-                ev.updated_at = $updated_at,
-                ev.created_at = coalesce(ev.created_at, $created_at)
+                ev.updated_at = $updated_at
         """
         await self.execute(cypher, {
             "uri": uri,
@@ -477,6 +477,259 @@ class Neo4jBackend:
             logger.warning("[Neo4jBackend] Failed to count edges: %s", e)
 
         return stats
+
+    # ------------------------------------------------------------------
+    # Graph retrieval queries (Phase 1)
+    # ------------------------------------------------------------------
+    async def search_entities(
+        self,
+        keywords: str,
+        names: list,
+        account_id: str,
+        user_id: str,
+        limit: int = 50,
+    ) -> list[dict]:
+        """Search entities by names (exact) or fulltext keywords.
+
+        Priority: if `names` is non-empty, match by name property;
+        otherwise fall back to fulltext search on `keywords`.
+        """
+        if names:
+            cypher = """
+                MATCH (e:Node:Dialog:Entity)
+                WHERE e.account_id = $aid AND e.user_id = $uid
+                  AND ($names IS NULL OR any(n IN $names WHERE lower(e.name) = lower(n)))
+                OPTIONAL MATCH (e)-[r]-(neighbor)
+                WHERE neighbor.account_id = $aid AND neighbor.user_id = $uid
+                RETURN e.uri        AS uri,
+                       e.name       AS name,
+                       e.node_type  AS node_type,
+                       e.abstract   AS abstract,
+                       e.created_at AS created_at,
+                       e.updated_at AS updated_at,
+                       collect(DISTINCT {
+                           name: neighbor.name,
+                           type: neighbor.node_type,
+                           rel: type(r),
+                           date: neighbor.event_date
+                       })[..10] AS related_nodes
+                ORDER BY e.updated_at DESC
+                LIMIT $k
+            """
+            return await self.execute(cypher, {
+                "aid": account_id,
+                "uid": user_id,
+                "names": names if names else None,
+                "k": limit,
+            })
+
+        if keywords:
+            cypher = """
+                CALL db.index.fulltext.queryNodes('node_fulltext', $keywords)
+                YIELD node AS e, score
+                WHERE e:Entity
+                  AND e.account_id = $aid AND e.user_id = $uid
+                RETURN e.uri        AS uri,
+                       e.name       AS name,
+                       e.node_type  AS node_type,
+                       e.abstract   AS abstract,
+                       e.created_at AS created_at,
+                       e.updated_at AS updated_at,
+                       score
+                ORDER BY score DESC, e.updated_at DESC
+                LIMIT $k
+            """
+            return await self.execute(cypher, {
+                "keywords": keywords,
+                "aid": account_id,
+                "uid": user_id,
+                "k": limit,
+            })
+
+        return []
+
+    async def search_events(
+        self,
+        keywords: str,
+        event_from: str | None,
+        event_to: str | None,
+        account_id: str,
+        user_id: str,
+        limit: int = 50,
+    ) -> list[dict]:
+        """Search events by fulltext keywords with optional date range."""
+        cypher = """
+            CALL db.index.fulltext.queryNodes('node_fulltext', $keywords)
+            YIELD node AS e, score
+            WHERE e:Event
+              AND e.account_id = $aid AND e.user_id = $uid
+              AND ($event_from IS NULL OR e.event_date >= $event_from)
+              AND ($event_to   IS NULL OR e.event_date <= $event_to)
+            OPTIONAL MATCH (e)-[r]-(neighbor)
+            WHERE neighbor.account_id = $aid AND neighbor.user_id = $uid
+            RETURN e.uri        AS uri,
+                   e.name       AS name,
+                   e.event_date AS event_date,
+                   e.abstract   AS abstract,
+                   score,
+                   collect(DISTINCT {
+                       name: neighbor.name,
+                       type: neighbor.node_type,
+                       rel: type(r),
+                       date: neighbor.event_date
+                   })[..10] AS related_nodes
+            ORDER BY score DESC, e.event_date DESC
+            LIMIT $k
+        """
+        return await self.execute(cypher, {
+            "keywords": keywords,
+            "aid": account_id,
+            "uid": user_id,
+            "event_from": event_from,
+            "event_to": event_to,
+            "k": limit,
+        })
+
+    async def query_entity_entity(
+        self,
+        entities: list,
+        account_id: str,
+        user_id: str,
+    ) -> list[dict]:
+        """Query all events participated by the given entities.
+
+        Returns a flat list of events, each annotated with the participating
+        entities from the input set.  Useful for "What do X and Y have in
+        common?" style questions where the answer lies in overlapping or
+        comparable life events rather than a direct graph relationship path.
+        """
+        cypher = """
+            MATCH (e:Node:Dialog:Entity)-[:PARTICIPATED_IN]->(ev:Node:Dialog:Event)
+            WHERE e.account_id = $aid AND e.user_id = $uid
+              AND ev.account_id = $aid AND ev.user_id = $uid
+              AND e.name IN $entities
+            RETURN ev.uri        AS uri,
+                   ev.name       AS event_name,
+                   ev.abstract   AS abstract,
+                   ev.event_date AS event_date,
+                   collect(DISTINCT e.name) AS participants
+            ORDER BY ev.event_date DESC
+            LIMIT 20
+        """
+        return await self.execute(cypher, {
+            "aid": account_id,
+            "uid": user_id,
+            "entities": entities,
+        })
+
+    async def search_events_by_participants(
+        self,
+        entities: list,
+        keywords: str | None,
+        event_from: str | None,
+        event_to: str | None,
+        account_id: str,
+        user_id: str,
+        limit: int = 50,
+    ) -> list[dict]:
+        """Search events participated by given entities.
+
+        Uses fulltext index on events via keywords.
+        """
+        cypher = """
+            CALL db.index.fulltext.queryNodes('node_fulltext', $keywords)
+            YIELD node AS ev, score
+            WHERE ev:Event
+              AND ev.account_id = $aid AND ev.user_id = $uid
+            MATCH (p:Node:Dialog:Entity)-[:PARTICIPATED_IN]->(ev)
+            WHERE p.account_id = $aid AND p.user_id = $uid
+              AND p.name IN $entities
+              AND ($event_from IS NULL OR ev.event_date >= $event_from)
+              AND ($event_to   IS NULL OR ev.event_date <= $event_to)
+            RETURN p.name       AS participant,
+                   ev.uri       AS uri,
+                   ev.name      AS event_name,
+                   ev.event_date AS event_date,
+                   ev.abstract  AS abstract,
+                   score
+            ORDER BY score DESC, ev.event_date DESC
+            LIMIT $k
+        """
+        return await self.execute(cypher, {
+            "keywords": keywords,
+            "aid": account_id,
+            "uid": user_id,
+            "entities": entities,
+            "event_from": event_from,
+            "event_to": event_to,
+            "k": limit,
+        })
+
+    async def query_event_event_path(
+        self,
+        event_a: str,
+        event_b: str,
+        account_id: str,
+        user_id: str,
+    ) -> list[dict]:
+        """Find shortest path between two events (max 5 hops)."""
+        cypher = """
+            CALL db.index.fulltext.queryNodes('node_fulltext', $event_a) YIELD node AS a
+            CALL db.index.fulltext.queryNodes('node_fulltext', $event_b) YIELD node AS b
+            WHERE a:Event AND b:Event
+              AND a.account_id = $aid AND a.user_id = $uid
+              AND b.account_id = $aid AND b.user_id = $uid
+            MATCH p = shortestPath((a)-[:FOLLOWS|RELATES_TO*1..5]-(b))
+            RETURN [n IN nodes(p) | {name: n.name, uri: n.uri,
+                                     date: n.event_date}] AS event_chain,
+                   [r IN relationships(p) | {type: type(r),
+                                            confidence: r.confidence}] AS rel_chain,
+                   length(p) AS hops
+        """
+        return await self.execute(cypher, {
+            "event_a": event_a,
+            "event_b": event_b,
+            "aid": account_id,
+            "uid": user_id,
+        })
+
+    async def query_event_event_network(
+        self,
+        keywords: str,
+        event_from: str | None,
+        event_to: str | None,
+        account_id: str,
+        user_id: str,
+    ) -> list[dict]:
+        """Query relationship network among multiple events found by keywords."""
+        cypher = """
+            CALL db.index.fulltext.queryNodes('node_fulltext', $keywords) YIELD node, score
+            WHERE node:Event
+              AND node.account_id = $aid AND node.user_id = $uid
+            WITH collect(node.uri) AS hit_uris,
+                 collect({uri: node.uri, score: score}) AS hits
+
+            MATCH (e1:Node:Dialog:Event)-[r:FOLLOWS|RELATES_TO]-(e2:Node:Dialog:Event)
+            WHERE e1.uri IN hit_uris AND e2.uri IN hit_uris
+              AND id(e1) < id(e2)
+              AND ($event_from IS NULL OR (e1.event_date >= $event_from AND e2.event_date >= $event_from))
+              AND ($event_to   IS NULL OR (e1.event_date <= $event_to AND e2.event_date <= $event_to))
+
+            WITH e1, r, e2, hits,
+                 [h IN hits WHERE h.uri IN [e1.uri, e2.uri]][0].score AS score
+            RETURN e1.name AS event_a, e1.event_date AS date_a,
+                   type(r) AS rel, r.confidence AS confidence,
+                   e2.name AS event_b, e2.event_date AS date_b,
+                   score
+            ORDER BY score DESC, date_a
+        """
+        return await self.execute(cypher, {
+            "keywords": keywords,
+            "aid": account_id,
+            "uid": user_id,
+            "event_from": event_from,
+            "event_to": event_to,
+        })
 
     async def close(self) -> None:
         """Close Neo4j driver."""

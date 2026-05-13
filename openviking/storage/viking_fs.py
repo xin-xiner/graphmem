@@ -224,8 +224,13 @@ class VikingFS:
         )
 
     def set_graph_manager(self, gm) -> None:
-        """Set GraphManager for secondary index sync."""
+        """Set GraphManager for secondary index sync and graph retrieval."""
         self._graph_manager = gm
+        self._graph_router = None
+        if gm and self.retrieval_config and self.retrieval_config.graph_retrieval.enabled:
+            from openviking.retrieve.graph_retrieval_router import GraphRetrievalRouter
+            self._graph_router = GraphRetrievalRouter(gm)
+            logger.info("[VikingFS] GraphRetrievalRouter initialized")
 
     @staticmethod
     def _default_ctx() -> RequestContext:
@@ -1122,6 +1127,33 @@ class VikingFS:
         if primary_target_uri and primary_target_uri not in {"/", "viking://"}:
             self._ensure_access(primary_target_uri, ctx)
 
+        # --- Fast graph retrieval via dictionary (no LLM) ---
+        if self._graph_router:
+            try:
+                plan = await self._graph_router.extract_plan_from_query(query)
+                if plan and (plan.entities or plan.events):
+                    graph_results = await self._graph_router.route(
+                        plan,
+                        aid=real_ctx.account_id,
+                        uid=real_ctx.user.user_id if real_ctx.user else "",
+                        limit=self.retrieval_config.graph_retrieval.graph_result_limit,
+                    )
+                    if graph_results:
+                        cfg = self.retrieval_config.graph_retrieval
+                        if len(graph_results) > cfg.graph_rerank_threshold:
+                            graph_results = await self._rerank_graph_results(
+                                graph_results,
+                                query=query,
+                                limit=cfg.graph_rerank_topk,
+                            )
+                        logger.info(
+                            "[VikingFS.find] Dictionary graph retrieval returned %d results, bypassing vector search",
+                            len(graph_results),
+                        )
+                        return self._graph_results_to_find_result(graph_results, query_plan=None)
+            except Exception as e:
+                logger.warning("[VikingFS.find] Dictionary graph retrieval failed, falling back to vector: %s", e)
+
         storage = self._get_vector_store()
         if not storage:
             raise RuntimeError("Vector store not initialized. Call OpenViking.initialize() first.")
@@ -1244,8 +1276,10 @@ class VikingFS:
             except Exception:
                 target_abstract = ""
 
-        # With session context: intent analysis
-        if session_summary or current_messages:
+        # With session context OR graph retrieval enabled: intent analysis
+        # (graph retrieval needs IntentAnalyzer to extract graph_query_plan
+        # even when no session context is provided)
+        if session_summary or current_messages or self._graph_router:
             analyzer = IntentAnalyzer(max_recent_messages=5)
             query_plan = await analyzer.analyze(
                 compression_summary=session_summary or "",
@@ -1259,6 +1293,19 @@ class VikingFS:
             if target_uri_list:
                 for tq in typed_queries:
                     tq.target_directories = target_uri_list
+            # Debug: log graph_query_plan for each typed query
+            for i, tq in enumerate(typed_queries):
+                if tq.graph_query_plan:
+                    logger.info(
+                        "[VikingFS.search.debug] query=%s tq[%d] context_type=%s graph_plan.entities=%s graph_plan.events=%s",
+                        query, i, tq.context_type.value if tq.context_type else "None",
+                        tq.graph_query_plan.entities, tq.graph_query_plan.events,
+                    )
+                else:
+                    logger.info(
+                        "[VikingFS.search.debug] query=%s tq[%d] context_type=%s graph_plan=None",
+                        query, i, tq.context_type.value if tq.context_type else "None",
+                    )
         else:
             # No session context: create query directly
             if target_context_type:
@@ -1286,7 +1333,41 @@ class VikingFS:
                 ]
         telemetry.set("search.typed_queries_count", len(typed_queries))
 
-        # Concurrent execution
+        # --- Graph retrieval (serial fallback) ---
+        if self._graph_router:
+            for tq in typed_queries:
+                if tq.context_type == ContextType.MEMORY and tq.graph_query_plan:
+                    plan = tq.graph_query_plan
+                    if plan.entities or plan.events:
+                        try:
+                            real_ctx = self._ctx_or_default(ctx)
+                            graph_results = await self._graph_router.route(
+                                plan,
+                                aid=real_ctx.account_id,
+                                uid=real_ctx.user.user_id if real_ctx.user else "",
+                                limit=self.retrieval_config.graph_retrieval.graph_result_limit,
+                            )
+                            if graph_results:
+                                cfg = self.retrieval_config.graph_retrieval
+                                if len(graph_results) > cfg.graph_rerank_threshold:
+                                    graph_results = await self._rerank_graph_results(
+                                        graph_results,
+                                        query=query,
+                                        limit=cfg.graph_rerank_topk,
+                                    )
+                                logger.info(
+                                    "[VikingFS.search] Graph retrieval returned %d results, bypassing vector search",
+                                    len(graph_results),
+                                )
+                                return self._graph_results_to_find_result(
+                                    graph_results,
+                                    query_plan=query_plan,
+                                )
+                        except Exception as e:
+                            logger.warning("[VikingFS.search] Graph retrieval failed, falling back to vector: %s", e)
+                        break  # Only try first valid memory query
+
+        # Concurrent execution (vector retrieval)
         storage = self._get_vector_store()
         embedder = self._get_embedder()
         retriever = HierarchicalRetriever(
@@ -2160,8 +2241,215 @@ class VikingFS:
         except Exception as e:
             logger.warning(f"[VikingFS] Failed to delete temp {temp_uri}: {e}")
 
+    async def _rerank_graph_results(
+        self,
+        graph_results: List[Dict[str, Any]],
+        query: str,
+        limit: int,
+    ) -> List[Dict[str, Any]]:
+        """Rerank graph results by vector semantic similarity.
+
+        Embed the query and each result's abstract, compute cosine similarity,
+        and return the top-k most semantically relevant results.
+        """
+        from openviking.models.embedder.base import embed_batch_compat, embed_compat
+
+        embedder = self._get_embedder()
+        if not embedder:
+            logger.warning("[VikingFS._rerank_graph_results] No embedder available, skipping rerank")
+            return graph_results[:limit]
+
+        try:
+            # 1. Embed query
+            query_emb = await embed_compat(embedder, query, is_query=True)
+            query_vec = query_emb.dense_vector if query_emb else None
+            if not query_vec:
+                logger.warning("[VikingFS._rerank_graph_results] Query embedding empty, skipping rerank")
+                return graph_results[:limit]
+
+            # 2. Extract rows with abstract
+            rows = [r for r in graph_results if r.get("abstract")]
+            if not rows:
+                logger.debug("[VikingFS._rerank_graph_results] No abstracts to rerank")
+                return graph_results[:limit]
+
+            # 3. Batch embed abstracts
+            abstracts = [r["abstract"] for r in rows]
+            doc_embs = await embed_batch_compat(embedder, abstracts, is_query=False)
+
+            # 4. Compute cosine similarity
+            def _cosine(a: List[float], b: List[float]) -> float:
+                import math
+                dot = sum(x * y for x, y in zip(a, b))
+                norm_a = math.sqrt(sum(x * x for x in a))
+                norm_b = math.sqrt(sum(x * x for x in b))
+                if norm_a == 0 or norm_b == 0:
+                    return 0.0
+                return dot / (norm_a * norm_b)
+
+            scored = []
+            for row, doc_emb in zip(rows, doc_embs):
+                doc_vec = doc_emb.dense_vector if doc_emb else None
+                if doc_vec:
+                    score = _cosine(query_vec, doc_vec)
+                else:
+                    score = self.retrieval_config.graph_retrieval.default_graph_score
+                row["score"] = score
+                scored.append((score, row))
+
+            # 5. Sort by semantic similarity descending
+            scored.sort(key=lambda x: x[0], reverse=True)
+
+            # 6. Drop low-quality results below min score threshold
+            cfg = self.retrieval_config.graph_retrieval
+            min_score = cfg.graph_rerank_min_score
+            filtered = [(s, r) for s, r in scored if s >= min_score]
+
+            logger.info(
+                "[VikingFS._rerank_graph_results] Reranked %d results, filtered %d below %.2f, returning top %d",
+                len(scored), len(scored) - len(filtered), min_score, limit,
+            )
+            return [row for _, row in filtered[:limit]]
+
+        except Exception as e:
+            logger.warning("[VikingFS._rerank_graph_results] Rerank failed: %s", e)
+            return graph_results[:limit]
+
+    def _graph_results_to_find_result(
+        self,
+        graph_results: List[Dict[str, Any]],
+        query_plan: Optional[Any] = None,
+    ) -> Any:
+        """Convert graph query results directly to FindResult.
+
+        Handles 5 return shapes from Neo4jBackend:
+        1. search_events / search_events_by_participants
+           -> uri, abstract, score
+        2. search_entities (by names)
+           -> uri, name, abstract, related_nodes[{name,type,rel,date}]
+        3. query_entity_entity
+           -> path_nodes, path_edges, hops
+        4. query_event_event_path
+           -> event_chain, rel_chain, hops
+        5. query_event_event_network
+           -> event_a, event_b, rel, score
+        """
+        from openviking_cli.retrieve import ContextType, FindResult, MatchedContext
+
+        contexts = []
+        for row in graph_results:
+            uri = row.get("uri", "")
+            abstract = row.get("abstract", "")
+            score = row.get("score", self.retrieval_config.graph_retrieval.default_graph_score)
+
+            # --- Shape 2: entity with related_nodes ---
+            if not abstract and "related_nodes" in row:
+                related = row.get("related_nodes", [])
+                related = [n for n in related if n and n.get("name")]
+                if related:
+                    lines = []
+                    for n in related:
+                        name = n.get("name", "?")
+                        rel = n.get("rel", "-")
+                        ntype = n.get("type", "")
+                        date = n.get("date", "")
+                        parts = [name]
+                        if ntype:
+                            parts.append(f"({ntype})")
+                        if date:
+                            parts.append(f"date={date}")
+                        lines.append(f"- [{rel}] {' '.join(parts)}")
+                    abstract = f"Entity: {row.get('name', '')}\n" + "\n".join(lines)
+                else:
+                    abstract = f"Entity: {row.get('name', '')}"
+
+            # --- Shape 3: entity-entity shortest path ---
+            if not uri and "path_nodes" in row:
+                nodes = row.get("path_nodes", [])
+                edges = row.get("path_edges", [])
+                hops = row.get("hops", 0)
+                if nodes:
+                    uri = nodes[0].get("uri", "")
+                    names = [n.get("name", "?") for n in nodes]
+                    edge_types = [e.get("type", "-") for e in edges]
+                    # Build readable path: A -(type)-> B -(type)-> C
+                    parts = [names[0]] if names else []
+                    for i, et in enumerate(edge_types):
+                        if i + 1 < len(names):
+                            parts.append(f"-({et})->")
+                            parts.append(names[i + 1])
+                    abstract = f"Path ({hops} hops): {' '.join(parts)}"
+                else:
+                    abstract = f"Entity path ({hops} hops)"
+
+            # --- Shape 3: event-event path ---
+            elif not uri and "event_chain" in row:
+                chain = row.get("event_chain", [])
+                hops = row.get("hops", 0)
+                if chain:
+                    uri = chain[0].get("uri", "")
+                    names = [n.get("name", "?") for n in chain]
+                    abstract = f"Event chain ({hops} hops): {' -> '.join(names)}"
+                else:
+                    abstract = f"Event path ({hops} hops)"
+
+            # --- Shape 4: event-event network (pairwise relation) ---
+            elif not uri and "event_a" in row:
+                ea = row.get("event_a", "?")
+                eb = row.get("event_b", "?")
+                rel = row.get("rel", "?")
+                conf = row.get("confidence", "")
+                abstract = f"Relation: {ea} [{rel}] {eb}"
+                if conf:
+                    abstract += f" (confidence: {conf})"
+                # Network rows don't have a single uri; skip or use a synthetic one
+                uri = ""
+
+            # Fallback for search_events which returns name instead of abstract
+            if not abstract:
+                abstract = row.get("event_name", "")
+
+            if not uri and not abstract:
+                # Completely unparseable row — skip
+                continue
+
+            contexts.append(
+                MatchedContext(
+                    uri=uri,
+                    context_type=ContextType.MEMORY,
+                    level=2,
+                    abstract=abstract,
+                    score=score,
+                    match_reason="graph",
+                )
+            )
+
+        return FindResult(
+            memories=contexts,
+            resources=[],
+            skills=[],
+            query_plan=query_plan,
+        )
+
     async def get_relations(self, uri: str, ctx: Optional[RequestContext] = None) -> List[str]:
-        """Get all related URIs (backward compatible)."""
+        """Get all related URIs.
+
+        Priority:
+        1. Graph query (if graph_manager available and graph_retrieval enabled)
+        2. Fallback to .relations.json file
+        """
+        if self._graph_manager and self._graph_router:
+            try:
+                neighbors = await self._graph_manager.get_neighbors(
+                    uri,
+                    direction="both",
+                    limit=20,
+                )
+                if neighbors and neighbors.get("nodes"):
+                    return [n["uri"] for n in neighbors["nodes"] if n.get("uri")]
+            except Exception:
+                logger.warning("[VikingFS.get_relations] Graph query failed, fallback to file")
+
         entries = await self.get_relation_table(uri, ctx=ctx)
         all_uris = []
         for entry in entries:
