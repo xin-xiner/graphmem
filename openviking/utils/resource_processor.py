@@ -318,7 +318,7 @@ class ResourceProcessor:
                         temp_uri = root_uri
 
             # ============ Phase 4: Optional Steps ============
-            build_index = kwargs.get("build_index", True)
+            build_index = kwargs.get("build_index", False)
             temp_uri_for_summarize = temp_uri or parse_result.temp_dir_path
             should_summarize = summarize or build_index
             if should_summarize:

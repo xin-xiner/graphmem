@@ -111,7 +111,7 @@ class ResourceService:
         instruction: str = "",
         wait: bool = False,
         timeout: Optional[float] = None,
-        build_index: bool = True,
+        build_index: bool = False,
         summarize: bool = False,
         watch_interval: float = 0,
         skip_watch_management: bool = False,
