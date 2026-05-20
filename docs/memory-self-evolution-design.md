@@ -110,6 +110,7 @@ All switches are environment variables. `OPENVIKING_MEMORY_EVOLUTION_DISABLE=1` 
 | Forget/downweight | `OPENVIKING_MEMORY_EVOLUTION_FORGETTING` | `0` | Suppress low-utility memories by score penalty instead of deleting them. |
 | Query route stats | `OPENVIKING_MEMORY_EVOLUTION_ROUTE_STATS` | `1` | Track which retrieval source worked for each query pattern. |
 | Skill trace stats | `OPENVIKING_MEMORY_EVOLUTION_SKILL_TRACE` | `1` | Track repeated successful skill/workflow calls for later skill consolidation. |
+| Write-through persistence | `OPENVIKING_MEMORY_EVOLUTION_WRITE_THROUGH` | `1` | Persist stats after every update; benchmark batch runs can disable and call `flush()`. |
 
 For experiments, benchmark runners should write the active switch values into their output summaries.
 
@@ -237,6 +238,8 @@ Purpose:
 - Record skill/workflow trace success so repeated trajectories can be consolidated into improved draft skills.
 
 The first forgetting rule triggers only when a memory has enough negative evidence and low utility. This is closer to "deprioritize until revalidated" than irreversible deletion.
+
+For high-volume benchmark streams, `EvolutionConfig.write_through=False` keeps stats in memory and flushes at the end. Runtime services should keep write-through enabled so abrupt process exits do not lose feedback.
 
 ## Module 8: Route and Skill Trace Tools
 

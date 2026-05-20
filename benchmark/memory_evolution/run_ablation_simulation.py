@@ -142,6 +142,7 @@ def _run_cases(cases: list[dict[str, Any]], workspace: Path, evolution: bool) ->
         forgetting=evolution,
         route_stats=evolution,
         skill_trace=evolution,
+        write_through=False,
     )
     store = MemoryEvolutionStore(workspace, config=config)
     records = []
@@ -187,6 +188,7 @@ def _run_cases(cases: list[dict[str, Any]], workspace: Path, evolution: bool) ->
                 ],
             }
         )
+    store.flush()
     snapshot = store.snapshot()
     memory_values = snapshot.get("memories", {}).values()
     suppressed_count = sum(1 for item in memory_values if isinstance(item, dict) and item.get("suppressed"))

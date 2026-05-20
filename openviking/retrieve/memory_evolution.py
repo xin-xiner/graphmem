@@ -80,6 +80,7 @@ class EvolutionConfig:
     forgetting: bool = False
     route_stats: bool = True
     skill_trace: bool = True
+    write_through: bool = True
     utility_weight: float = 0.10
     hotness_weight: float = 0.05
     suppression_penalty: float = 0.35
@@ -95,6 +96,7 @@ class EvolutionConfig:
             forgetting=_env_enabled("OPENVIKING_MEMORY_EVOLUTION_FORGETTING", False),
             route_stats=_env_enabled("OPENVIKING_MEMORY_EVOLUTION_ROUTE_STATS", True),
             skill_trace=_env_enabled("OPENVIKING_MEMORY_EVOLUTION_SKILL_TRACE", True),
+            write_through=_env_enabled("OPENVIKING_MEMORY_EVOLUTION_WRITE_THROUGH", True),
             utility_weight=float(os.environ.get("OPENVIKING_MEMORY_EVOLUTION_UTILITY_WEIGHT", "0.10")),
             hotness_weight=float(os.environ.get("OPENVIKING_MEMORY_EVOLUTION_HOTNESS_WEIGHT", "0.05")),
             suppression_penalty=float(os.environ.get("OPENVIKING_MEMORY_EVOLUTION_SUPPRESSION_PENALTY", "0.35")),
@@ -110,6 +112,7 @@ class EvolutionConfig:
             "forgetting": self.forgetting,
             "route_stats": self.route_stats,
             "skill_trace": self.skill_trace,
+            "write_through": self.write_through,
             "utility_weight": self.utility_weight,
             "hotness_weight": self.hotness_weight,
             "suppression_penalty": self.suppression_penalty,
@@ -196,24 +199,39 @@ class MemoryEvolutionStore:
         self.skill_trace_path = self.root / "skill_traces.json"
         self.drafts_path = self.root / "drafts"
         self.drafts_path.mkdir(parents=True, exist_ok=True)
+        self._stats_cache: dict[str, MemoryStat] | None = None
+        self._query_stats_cache: dict[str, Any] | None = None
+        self._skill_trace_cache: dict[str, Any] | None = None
 
     def _load_stats(self) -> dict[str, MemoryStat]:
+        if self._stats_cache is not None:
+            return self._stats_cache
         if not self.stats_path.exists():
-            return {}
+            self._stats_cache = {}
+            return self._stats_cache
         try:
             data = json.loads(self.stats_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
-            return {}
+            self._stats_cache = {}
+            return self._stats_cache
         memories = data.get("memories", data) if isinstance(data, dict) else {}
         if not isinstance(memories, dict):
-            return {}
-        return {
+            self._stats_cache = {}
+            return self._stats_cache
+        self._stats_cache = {
             uri: MemoryStat.from_dict({"uri": uri, **stat})
             for uri, stat in memories.items()
             if isinstance(stat, Mapping)
         }
+        return self._stats_cache
 
     def _write_stats(self, stats: Mapping[str, MemoryStat]) -> None:
+        self._stats_cache = dict(stats)
+        if not self.config.write_through:
+            return
+        self._persist_stats(stats)
+
+    def _persist_stats(self, stats: Mapping[str, MemoryStat]) -> None:
         payload = {
             "updated_at": _utc_now(),
             "memories": {uri: stat.to_dict() for uri, stat in sorted(stats.items())},
@@ -227,22 +245,63 @@ class MemoryEvolutionStore:
             f.write(json.dumps(event, ensure_ascii=False) + "\n")
 
     def _load_json_mapping(self, path: Path, root_key: str) -> dict[str, Any]:
+        if path == self.query_stats_path and self._query_stats_cache is not None:
+            return self._query_stats_cache
+        if path == self.skill_trace_path and self._skill_trace_cache is not None:
+            return self._skill_trace_cache
         if not path.exists():
-            return {}
+            payload = {}
+            if path == self.query_stats_path:
+                self._query_stats_cache = payload
+            elif path == self.skill_trace_path:
+                self._skill_trace_cache = payload
+            return payload
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
-            return {}
+            payload = {}
+            if path == self.query_stats_path:
+                self._query_stats_cache = payload
+            elif path == self.skill_trace_path:
+                self._skill_trace_cache = payload
+            return payload
         if not isinstance(data, dict):
-            return {}
+            payload = {}
+            if path == self.query_stats_path:
+                self._query_stats_cache = payload
+            elif path == self.skill_trace_path:
+                self._skill_trace_cache = payload
+            return payload
         payload = data.get(root_key, data)
-        return payload if isinstance(payload, dict) else {}
+        payload = payload if isinstance(payload, dict) else {}
+        if path == self.query_stats_path:
+            self._query_stats_cache = payload
+        elif path == self.skill_trace_path:
+            self._skill_trace_cache = payload
+        return payload
 
     def _write_json_mapping(self, path: Path, root_key: str, values: Mapping[str, Any]) -> None:
+        if path == self.query_stats_path:
+            self._query_stats_cache = dict(values)
+        elif path == self.skill_trace_path:
+            self._skill_trace_cache = dict(values)
+        if not self.config.write_through:
+            return
+        self._persist_json_mapping(path, root_key, values)
+
+    def _persist_json_mapping(self, path: Path, root_key: str, values: Mapping[str, Any]) -> None:
         payload = {"updated_at": _utc_now(), root_key: values}
         tmp = path.with_suffix(path.suffix + ".tmp")
         tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         tmp.replace(path)
+
+    def flush(self) -> None:
+        if self._stats_cache is not None:
+            self._persist_stats(self._stats_cache)
+        if self._query_stats_cache is not None:
+            self._persist_json_mapping(self.query_stats_path, "patterns", self._query_stats_cache)
+        if self._skill_trace_cache is not None:
+            self._persist_json_mapping(self.skill_trace_path, "skills", self._skill_trace_cache)
 
     def _refresh_suppression(self, stat: MemoryStat) -> None:
         negative = stat.negative_feedback + stat.judge_wrong
