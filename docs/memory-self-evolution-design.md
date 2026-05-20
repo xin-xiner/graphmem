@@ -237,3 +237,24 @@ Purpose:
 - Record skill/workflow trace success so repeated trajectories can be consolidated into improved draft skills.
 
 The first forgetting rule triggers only when a memory has enough negative evidence and low utility. This is closer to "deprioritize until revalidated" than irreversible deletion.
+
+## Module 8: Route and Skill Trace Tools
+
+Files:
+
+- `benchmark/memory_evolution/record_skill_trace.py`
+- `benchmark/memory_evolution/analyze_route_stats.py`
+- `benchmark/memory_evolution/generate_skill_drafts.py`
+
+Purpose:
+
+- Record repeated skill/workflow trajectories with success or failure signals.
+- Generate route recommendations from query-pattern feedback, such as preferring graph, vector, or hybrid retrieval for a recurring query family.
+- Let skill draft generation incorporate successful trajectory steps, not only query text.
+
+Switches:
+
+- `OPENVIKING_MEMORY_EVOLUTION_ROUTE_STATS=0` disables query route stats.
+- `OPENVIKING_MEMORY_EVOLUTION_SKILL_TRACE=0` disables skill trace stats.
+
+The first implementation is deterministic and inspectable. It does not rewrite installed skills; it emits drafts and route reports for ablation runs.

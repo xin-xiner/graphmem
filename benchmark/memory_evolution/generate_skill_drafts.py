@@ -92,6 +92,18 @@ def _read_events(path: Path) -> list[dict[str, Any]]:
 def _skill_content(name: str, group: dict[str, Any]) -> str:
     examples = "\n".join(f"- {query}" for query, _ in group["queries"].most_common(5))
     uris = "\n".join(f"- `{uri}`" for uri, _ in group["uris"].most_common(10)) or "- No supporting URI recorded."
+    trace_steps = "\n".join(
+        f"{index}. {step}"
+        for index, (step, _) in enumerate(group.get("steps", Counter()).most_common(8), start=1)
+    )
+    if not trace_steps:
+        trace_steps = (
+            "1. Search OpenViking memory for the user's exact query and the most specific entities in it.\n"
+            "2. Prefer memories that have high feedback utility, repeated successful access, or appear in the supporting URI list below.\n"
+            "3. For relationship or timeline questions, check at least two supporting memories when available before answering.\n"
+            "4. Answer with the concrete facts found in memory. If memory evidence is thin or conflicting, say what is uncertain.\n"
+            "5. After the answer is judged or corrected, record feedback for the memories that helped or misled the response."
+        )
     return f"""# {name}
 
 Use this skill when the user asks a repeated memory question matching these examples:
@@ -100,11 +112,7 @@ Use this skill when the user asks a repeated memory question matching these exam
 
 ## Workflow
 
-1. Search OpenViking memory for the user's exact query and the most specific entities in it.
-2. Prefer memories that have high feedback utility, repeated successful access, or appear in the supporting URI list below.
-3. For relationship or timeline questions, check at least two supporting memories when available before answering.
-4. Answer with the concrete facts found in memory. If memory evidence is thin or conflicting, say what is uncertain.
-5. After the answer is judged or corrected, record feedback for the memories that helped or misled the response.
+{trace_steps}
 
 ## Supporting Memory URIs
 
@@ -114,7 +122,8 @@ Use this skill when the user asks a repeated memory question matching these exam
 
 - query_count: {group["query_count"]}
 - success_count: {group["success_count"]}
-- generated_from: `evolution/access_log.jsonl`
+- trace_success_count: {group.get("trace_success_count", 0)}
+- generated_from: `evolution/access_log.jsonl`, `evolution/skill_traces.json`
 - status: draft, not installed
 """
 
@@ -140,7 +149,14 @@ def main() -> int:
     query_by_id: dict[str, str] = {}
     uris_by_id: dict[str, list[str]] = defaultdict(list)
     groups: dict[str, dict[str, Any]] = defaultdict(
-        lambda: {"query_count": 0, "success_count": 0, "queries": Counter(), "uris": Counter()}
+        lambda: {
+            "query_count": 0,
+            "success_count": 0,
+            "trace_success_count": 0,
+            "queries": Counter(),
+            "uris": Counter(),
+            "steps": Counter(),
+        }
     )
 
     for event in events:
@@ -176,6 +192,26 @@ def main() -> int:
         uri = str(event.get("uri", "") or "")
         if uri:
             groups[key]["uris"][uri] += 2
+
+    skill_traces = store.snapshot().get("skill_traces", {})
+    if isinstance(skill_traces, dict):
+        for skill_name, trace in skill_traces.items():
+            if not isinstance(trace, dict):
+                continue
+            success_count = int(trace.get("success_count", 0) or 0)
+            call_count = int(trace.get("call_count", 0) or 0)
+            if success_count <= 0:
+                continue
+            last_query = str(trace.get("last_query", "") or skill_name)
+            key = _pattern(last_query)
+            groups[key]["query_count"] += call_count
+            groups[key]["success_count"] += success_count
+            groups[key]["trace_success_count"] += success_count
+            groups[key]["queries"][last_query] += call_count or 1
+            step_counts = trace.get("step_counts", {})
+            if isinstance(step_counts, dict):
+                for step, count in step_counts.items():
+                    groups[key]["steps"][str(step)] += int(count or 0)
 
     candidates = [
         (key, group)
