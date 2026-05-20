@@ -1,0 +1,97 @@
+# Memory Self-Evolution Design
+
+This document tracks the incremental design for memory self-evolution in OpenViking.
+Update it before changing code in this area.
+
+## Goals
+
+- Record how memories are retrieved and whether they help downstream answers.
+- Feed memory access and feedback signals back into retrieval ranking.
+- Consolidate frequently co-accessed memories into higher-level summaries.
+- Promote repeated successful workflows into draft skills.
+- Keep intermediate benchmark artifacts so retrieval and evolution behavior is inspectable.
+
+## Non-Goals
+
+- Do not replace the existing extraction, vector search, graph retrieval, or skill processor.
+- Do not require model training for the first version.
+- Do not mutate memory body text just because a memory was accessed.
+
+## Architecture
+
+### 1. Evolution Store
+
+Add a lightweight JSONL/JSON store under the configured OpenViking workspace:
+
+- `evolution/access_log.jsonl`: append-only retrieval and feedback events.
+- `evolution/memory_stats.json`: per-memory access, feedback, utility, and co-access stats.
+- `evolution/drafts/`: generated consolidation summaries and draft skills.
+
+The store is deliberately file-based so it works with local benchmarks and is easy to inspect.
+
+### 2. Retrieval Feedback
+
+Hook into `VikingFS.find/search` after candidate retrieval:
+
+- record query text, candidate URIs, raw semantic score, context type, and rank;
+- update access counters and co-access counts for returned memories;
+- compute a utility-adjusted score from semantic score, access hotness, and feedback utility;
+- keep the original semantic score in metadata when possible.
+
+The first version uses deterministic scoring, inspired by MemRL-style utility filtering but without training.
+
+### 3. Feedback API
+
+Add a small internal API/module that scripts and judges can call after a response:
+
+- positive/negative feedback by query and memory URI;
+- judge-correct/judge-wrong feedback for benchmark rows;
+- optional free-text reason.
+
+This updates `utility_q` and success counters in `memory_stats.json`.
+
+### 4. Consolidation
+
+Add an offline consolidation script/module:
+
+- find memories that are repeatedly co-accessed;
+- create inspectable summary drafts;
+- mark stale/low-utility memories as consolidation candidates, not automatic deletes;
+- write results to `evolution/drafts/consolidations/*.md`.
+
+The first version can use extractive summaries and URIs. Later versions can call LLM merge prompts.
+
+### 5. Skill Promotion
+
+Add an offline skill promoter:
+
+- cluster repeated successful query patterns;
+- produce draft `SKILL.md` files under `evolution/drafts/skills/`;
+- keep them as drafts unless explicitly added through `SkillProcessor`.
+
+This avoids silently changing agent behavior during benchmarks.
+
+### 6. Benchmark Scripts
+
+Add dataset-specific scripts:
+
+- `benchmark/streambench/run_streambench_evolution.py`
+- `benchmark/evomemory/run_evomemory_evolution.py`
+
+Each script should save:
+
+- imported sessions;
+- retrieval traces;
+- raw answers;
+- judge/feedback events;
+- evolution stats snapshots.
+
+## Implementation Order
+
+1. Add `MemoryEvolutionStore` and deterministic utility scoring.
+2. Hook retrieval recording and utility rerank into `VikingFS`.
+3. Add feedback recording helpers and judge-script integration points.
+4. Add consolidation draft generator.
+5. Add draft skill generator.
+6. Add StreamBench/EvoMemBench dataset fetch and smoke scripts.
+
