@@ -303,7 +303,8 @@ class MemoryEvolutionStore:
         if self._skill_trace_cache is not None:
             self._persist_json_mapping(self.skill_trace_path, "skills", self._skill_trace_cache)
 
-    def _refresh_suppression(self, stat: MemoryStat) -> None:
+    def _refresh_suppression(self, stat: MemoryStat) -> bool:
+        was_suppressed = stat.suppressed
         negative = stat.negative_feedback + stat.judge_wrong
         if (
             self.config.forgetting
@@ -320,6 +321,7 @@ class MemoryEvolutionStore:
             stat.suppressed = False
             stat.effective_weight = 1.0
             stat.suppression_reason = ""
+        return was_suppressed != stat.suppressed
 
     def record_retrieval(
         self,
@@ -428,7 +430,7 @@ class MemoryEvolutionStore:
                 stat.judge_wrong += 1
         stat.utility_q = self.compute_utility(stat)
         stat.last_feedback_at = _utc_now()
-        self._refresh_suppression(stat)
+        suppression_changed = self._refresh_suppression(stat)
         stats[uri] = stat
         self._write_stats(stats)
         if self.config.route_stats and query:
@@ -445,6 +447,19 @@ class MemoryEvolutionStore:
                 "utility_q": stat.utility_q,
             }
         )
+        if suppression_changed:
+            self._append_event(
+                {
+                    "event": "memory_suppression_changed",
+                    "query_id": query_id,
+                    "timestamp": _utc_now(),
+                    "uri": uri,
+                    "query": query,
+                    "suppressed": stat.suppressed,
+                    "effective_weight": stat.effective_weight,
+                    "reason": stat.suppression_reason,
+                }
+            )
 
     @staticmethod
     def compute_utility(stat: MemoryStat) -> float:

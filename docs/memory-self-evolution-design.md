@@ -286,3 +286,69 @@ Purpose:
   - skill trace and draft skill generation.
 
 The offline ablation does not replace online bot evaluation. It gives a cheap, deterministic way to compare retrieval/ranking evolution before spending API budget.
+
+## Module 10: Dataset-Specific Strategy Ablation
+
+Files:
+
+- `benchmark/memory_evolution/run_strategy_ablation.py`
+- `docs/experiments/memory-evolution-strategy-ablation-zh.md`
+
+Purpose:
+
+- Build one common strategy matrix across LoCoMo, StreamBench, and Evo-Memory.
+- Evaluate every strategy independently rather than only comparing baseline with all strategies enabled.
+- Record explicit evolution events:
+  - retrieval access and co-access;
+  - positive/negative feedback;
+  - utility rerank score movement;
+  - memory suppression/downweighting;
+  - route recommendation generation;
+  - skill trace aggregation and draft generation.
+- Produce a Chinese report that explains where each strategy helps, where it does not, and why.
+
+Dataset shaping:
+
+- LoCoMo:
+  - `qa[].evidence` maps to observation evidence ids such as `D1:3`.
+  - observation facts with matching evidence are positive memory candidates.
+  - non-matching observations and summaries are distractors.
+- StreamBench:
+  - `supporting_facts.title` marks positive context memories.
+  - other HotpotQA contexts are distractors.
+- Evo-Memory:
+  - `category`, `type`, and `answer` labels define reusable workflow memories.
+  - repeated labels are expected to benefit more from feedback and skill-trace evolution.
+
+Strategy matrix:
+
+| Name | Feedback | Rerank | Forgetting | Route Stats | Skill Trace |
+| --- | --- | --- | --- | --- | --- |
+| `baseline` | off | off | off | off | off |
+| `feedback_only` | on | off | off | off | off |
+| `rerank_only` | off | on | off | off | off |
+| `feedback_rerank` | on | on | off | off | off |
+| `feedback_rerank_forgetting` | on | on | on | off | off |
+| `route_stats_only` | off | off | off | on | off |
+| `skill_trace_only` | off | off | off | off | on |
+| `full` | on | on | on | on | on |
+
+`feedback_only`, `route_stats_only`, and `skill_trace_only` may not directly improve retrieval ranking in the same run. Their value is visible in stored supervision signals and generated artifacts.
+
+## Module 11: DSPy Integration Proposal
+
+Files:
+
+- `docs/memory-self-evolution-design.md`
+
+Purpose:
+
+- Analyze whether `D:\xin\Project\dspy` can be used as an optimizer layer for memory and skill evolution.
+- Map OpenViking evolution artifacts to DSPy concepts:
+  - access/feedback logs -> train/eval examples;
+  - skill traces -> DSPy module inputs/outputs;
+  - route recommendations -> optimizer search space;
+  - consolidation drafts -> candidate generated demonstrations or instructions;
+  - benchmark metrics -> DSPy metric functions.
+
+Implementation should remain opt-in. The first step is a design-only proposal unless a later task explicitly asks to wire the local DSPy package into runtime code.
