@@ -340,6 +340,7 @@ Strategy matrix:
 Files:
 
 - `docs/memory-self-evolution-design.md`
+- `benchmark/memory_evolution/export_dspy_training_data.py`
 
 Purpose:
 
@@ -352,3 +353,11 @@ Purpose:
   - benchmark metrics -> DSPy metric functions.
 
 Implementation should remain opt-in. The first step is a design-only proposal unless a later task explicitly asks to wire the local DSPy package into runtime code.
+
+Proposed bridge artifacts:
+
+- `dspy_train.jsonl`: examples derived from successful feedback and skill traces.
+- `dspy_eval.jsonl`: held-out examples for LoCoMo/StreamBench/Evo-Memory metrics.
+- `dspy_blueprint.json`: optimizer search space and metric definitions.
+
+The bridge should read existing evolution outputs and avoid importing DSPy by default. A later runner can set `PYTHONPATH=D:\xin\Project\dspy` and consume the exported files using the local DSPy package.

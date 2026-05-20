@@ -340,6 +340,7 @@ def _run_strategy(cases: list[dict[str, Any]], strategy: str, settings: dict[str
         "route_pattern_count": len(snapshot.get("query_patterns", {})),
         "skill_trace_count": len(snapshot.get("skill_traces", {})),
         "postprocess": postprocess,
+        "records": records,
         "sample_records": records[:20],
     }
 
