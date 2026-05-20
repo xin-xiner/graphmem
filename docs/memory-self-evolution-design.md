@@ -184,3 +184,21 @@ Purpose:
 - Keep generated skills disabled until a human reviews and installs them.
 
 The first version promotes only patterns that meet minimum query and success thresholds. It is intended for workflows such as repeated relationship questions over memory, not for one-off facts.
+
+## Module 6: Evolution Benchmark Harnesses
+
+Files:
+
+- `benchmark/streambench/run_streambench_evolution.py`
+- `benchmark/evomemory/run_evomemory_evolution.py`
+- `benchmark/streambench/data/hotpotqa_distract_test_sample.jsonl`
+- `benchmark/evomemory/data/*.json`
+
+Purpose:
+
+- Run small inspectable smoke cases from evolution-oriented datasets.
+- Save per-example inputs, retrieved memory traces, raw bot answers, expected answers, feedback events, and evolution snapshots.
+- Keep dataset-specific shaping in separate scripts so LoCoMo remains unchanged.
+- Allow `--limit` and `--dry-run` so tests can run without large cost or a live bot.
+
+The first StreamBench harness targets the HuggingFace `appier-ai-research/StreamBench` `hotpotqa_distract` split because it contains explicit context, question, and answer fields. The first Evo-Memory harness targets the small JSON tasks from the `zhaosnw/evo_mem` repository.
