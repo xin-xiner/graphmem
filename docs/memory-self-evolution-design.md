@@ -140,3 +140,17 @@ Behavior:
 - Record all returned contexts.
 - Rerank memories/resources/skills within each result group using utility/hotness adjusted scores.
 - Never fail the search request if evolution recording fails.
+
+## Module 3: Feedback CLI
+
+Files:
+
+- `benchmark/memory_evolution/record_feedback.py`
+
+Purpose:
+
+- Let benchmark and judge scripts update `memory_stats.json` without importing server internals.
+- Support direct feedback from CSV rows or explicit URI lists.
+- Keep feedback events in `evolution/access_log.jsonl` for auditability.
+
+The first version accepts `--workspace`, `--query`, `--query-id`, `--uris`, `--signal`, and `--reason`.
