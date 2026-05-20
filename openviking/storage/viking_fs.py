@@ -16,11 +16,12 @@ import asyncio
 import contextvars
 import hashlib
 import json
+import os
 import re
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
-from pathlib import PurePath
+from pathlib import Path, PurePath
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
 
 from openviking.core.namespace import (
@@ -219,6 +220,8 @@ class VikingFS:
         self.retrieval_config = retrieval_config
         self._encryptor = encryptor
         self._graph_manager = None
+        self._graph_router = None
+        self._memory_evolution_store = None
         self._bound_ctx: contextvars.ContextVar[Optional[RequestContext]] = contextvars.ContextVar(
             "vikingfs_bound_ctx", default=None
         )
@@ -1150,7 +1153,8 @@ class VikingFS:
                             "[VikingFS.find] Dictionary graph retrieval returned %d results, bypassing vector search",
                             len(graph_results),
                         )
-                        return self._graph_results_to_find_result(graph_results, query_plan=None)
+                        find_result = self._graph_results_to_find_result(graph_results, query_plan=None)
+                        return self._apply_memory_evolution(query, find_result, source="find.graph")
             except Exception as e:
                 logger.warning("[VikingFS.find] Dictionary graph retrieval failed, falling back to vector: %s", e)
 
@@ -1206,6 +1210,7 @@ class VikingFS:
             resources=resources,
             skills=skills,
         )
+        find_result = self._apply_memory_evolution(query, find_result, source="find.vector")
         telemetry.set("vector.returned", find_result.total)
         return find_result
 
@@ -1359,9 +1364,12 @@ class VikingFS:
                                     "[VikingFS.search] Graph retrieval returned %d results, bypassing vector search",
                                     len(graph_results),
                                 )
-                                return self._graph_results_to_find_result(
+                                find_result = self._graph_results_to_find_result(
                                     graph_results,
                                     query_plan=query_plan,
+                                )
+                                return self._apply_memory_evolution(
+                                    query, find_result, source="search.graph"
                                 )
                         except Exception as e:
                             logger.warning("[VikingFS.search] Graph retrieval failed, falling back to vector: %s", e)
@@ -1410,7 +1418,45 @@ class VikingFS:
             query_plan=query_plan,
             query_results=query_results,
         )
+        find_result = self._apply_memory_evolution(query, find_result, source="search.vector")
         telemetry.set("vector.returned", find_result.total)
+        return find_result
+
+    def _get_memory_evolution_store(self):
+        if os.environ.get("OPENVIKING_MEMORY_EVOLUTION_DISABLE") == "1":
+            return None
+        if self._memory_evolution_store is not None:
+            return self._memory_evolution_store
+        try:
+            from openviking.retrieve.memory_evolution import MemoryEvolutionStore
+
+            workspace = (
+                os.environ.get("OPENVIKING_EVOLUTION_WORKSPACE")
+                or getattr(self.agfs, "path", None)
+                or getattr(self.agfs, "_path", None)
+                or ".openviking_evolution"
+            )
+            self._memory_evolution_store = MemoryEvolutionStore(Path(workspace))
+        except Exception as e:
+            logger.warning("[MemoryEvolution] disabled: %s", e)
+            self._memory_evolution_store = None
+        return self._memory_evolution_store
+
+    def _apply_memory_evolution(self, query: str, find_result, source: str):
+        store = self._get_memory_evolution_store()
+        if not store:
+            return find_result
+        try:
+            contexts = list(find_result)
+            store.record_retrieval(query, contexts, source=source)
+            find_result.memories = store.rerank_contexts(find_result.memories)
+            find_result.resources = store.rerank_contexts(find_result.resources)
+            find_result.skills = store.rerank_contexts(find_result.skills)
+            find_result.total = (
+                len(find_result.memories) + len(find_result.resources) + len(find_result.skills)
+            )
+        except Exception as e:
+            logger.warning("[MemoryEvolution] failed to record/rerank retrieval: %s", e)
         return find_result
 
     # ========== Relation Management ==========

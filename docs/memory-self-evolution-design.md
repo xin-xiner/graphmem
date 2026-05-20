@@ -119,3 +119,24 @@ final_score = semantic_score + 0.10 * utility_q + 0.05 * hotness
 
 Stats are intentionally stored outside memory files in `evolution/memory_stats.json`.
 The retrieval hook will call this module in a later commit.
+
+## Module 2: Retrieval Hook
+
+Files:
+
+- `openviking/storage/viking_fs.py`
+
+Hook points:
+
+- graph fast path in `find`;
+- vector path in `find`;
+- graph fast path in `search`;
+- vector aggregate path in `search`.
+
+Behavior:
+
+- Use a lazy `MemoryEvolutionStore` rooted at `OPENVIKING_EVOLUTION_WORKSPACE`, AGFS path, or `.openviking_evolution`.
+- If `OPENVIKING_MEMORY_EVOLUTION_DISABLE=1`, skip all evolution side effects.
+- Record all returned contexts.
+- Rerank memories/resources/skills within each result group using utility/hotness adjusted scores.
+- Never fail the search request if evolution recording fails.
