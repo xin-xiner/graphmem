@@ -154,3 +154,18 @@ Purpose:
 - Keep feedback events in `evolution/access_log.jsonl` for auditability.
 
 The first version accepts `--workspace`, `--query`, `--query-id`, `--uris`, `--signal`, and `--reason`.
+
+## Module 4: Consolidation Drafts
+
+Files:
+
+- `benchmark/memory_evolution/generate_consolidation_drafts.py`
+
+Purpose:
+
+- Mine `memory_stats.json` for memories that are repeatedly co-accessed.
+- Generate human-readable consolidation candidates under `evolution/drafts/consolidations/`.
+- Preserve raw URIs, access counts, feedback counts, utility scores, and abstracts so the draft can be audited.
+- Do not delete, merge, or rewrite memories automatically.
+
+The first version uses deterministic extractive drafts. A later LLM merge pass can read these drafts and produce higher-level summary memories.
