@@ -95,3 +95,27 @@ Each script should save:
 5. Add draft skill generator.
 6. Add StreamBench/EvoMemBench dataset fetch and smoke scripts.
 
+## Module 1: Evolution Store
+
+Files:
+
+- `openviking/retrieve/memory_evolution.py`
+
+Public surface:
+
+- `MemoryEvolutionStore(workspace)`
+- `record_retrieval(query, contexts, source, metadata)`
+- `record_feedback(query_id, uri, signal, reason)`
+- `rerank_contexts(contexts)`
+- `snapshot()`
+
+Scoring:
+
+```text
+utility_q = smoothed positive feedback - smoothed negative feedback
+hotness = log1p(access_count) / log1p(access_count + 10)
+final_score = semantic_score + 0.10 * utility_q + 0.05 * hotness
+```
+
+Stats are intentionally stored outside memory files in `evolution/memory_stats.json`.
+The retrieval hook will call this module in a later commit.
