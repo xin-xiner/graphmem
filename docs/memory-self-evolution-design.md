@@ -169,3 +169,18 @@ Purpose:
 - Do not delete, merge, or rewrite memories automatically.
 
 The first version uses deterministic extractive drafts. A later LLM merge pass can read these drafts and produce higher-level summary memories.
+
+## Module 5: Draft Skill Promotion
+
+Files:
+
+- `benchmark/memory_evolution/generate_skill_drafts.py`
+
+Purpose:
+
+- Read `evolution/access_log.jsonl` and group repeated successful query patterns.
+- Generate draft skills under `evolution/drafts/skills/<skill-name>/SKILL.md`.
+- Include trigger examples, supporting memory URIs, and a conservative workflow.
+- Keep generated skills disabled until a human reviews and installs them.
+
+The first version promotes only patterns that meet minimum query and success thresholds. It is intended for workflows such as repeated relationship questions over memory, not for one-off facts.
