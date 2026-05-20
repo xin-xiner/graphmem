@@ -10,6 +10,7 @@ Update it before changing code in this area.
 - Consolidate frequently co-accessed memories into higher-level summaries.
 - Promote repeated successful workflows into draft skills.
 - Keep intermediate benchmark artifacts so retrieval and evolution behavior is inspectable.
+- Give every evolution strategy an explicit switch so ablations can compare behavior with and without that strategy.
 
 ## Non-Goals
 
@@ -94,6 +95,23 @@ Each script should save:
 4. Add consolidation draft generator.
 5. Add draft skill generator.
 6. Add StreamBench/EvoMemBench dataset fetch and smoke scripts.
+7. Add strategy switches, forgetting/downweighting, query-route stats, and skill trace stats.
+8. Add full dataset downloaders and ablation experiment runners.
+
+## Strategy Switches
+
+All switches are environment variables. `OPENVIKING_MEMORY_EVOLUTION_DISABLE=1` still disables every memory-evolution side effect.
+
+| Strategy | Switch | Default | Effect |
+| --- | --- | --- | --- |
+| Access tracking | `OPENVIKING_MEMORY_EVOLUTION_TRACK_ACCESS` | `1` | Record retrieval events, access counts, and co-access counts. |
+| Feedback learning | `OPENVIKING_MEMORY_EVOLUTION_FEEDBACK` | `1` | Update utility from judge/user feedback. |
+| Utility rerank | `OPENVIKING_MEMORY_EVOLUTION_RERANK` | `1` | Adjust retrieval ordering with utility and hotness. |
+| Forget/downweight | `OPENVIKING_MEMORY_EVOLUTION_FORGETTING` | `0` | Suppress low-utility memories by score penalty instead of deleting them. |
+| Query route stats | `OPENVIKING_MEMORY_EVOLUTION_ROUTE_STATS` | `1` | Track which retrieval source worked for each query pattern. |
+| Skill trace stats | `OPENVIKING_MEMORY_EVOLUTION_SKILL_TRACE` | `1` | Track repeated successful skill/workflow calls for later skill consolidation. |
+
+For experiments, benchmark runners should write the active switch values into their output summaries.
 
 ## Module 1: Evolution Store
 
@@ -202,3 +220,20 @@ Purpose:
 - Allow `--limit` and `--dry-run` so tests can run without large cost or a live bot.
 
 The first StreamBench harness targets the HuggingFace `appier-ai-research/StreamBench` `hotpotqa_distract` split because it contains explicit context, question, and answer fields. The first Evo-Memory harness targets the small JSON tasks from the `zhaosnw/evo_mem` repository.
+
+## Module 7: Strategy Switches and Forgetting
+
+Files:
+
+- `openviking/retrieve/memory_evolution.py`
+- `openviking/storage/viking_fs.py`
+
+Purpose:
+
+- Centralize strategy toggles in `EvolutionConfig`.
+- Keep access tracking, feedback learning, rerank, route stats, skill trace stats, and forgetting independently ablatable.
+- Treat forgetting as reversible suppression: low-utility memories get an `effective_weight`, `suppressed` marker, and score penalty, but their source files are not deleted.
+- Record query-pattern route performance so later retrieval can decide whether graph, vector, or hybrid paths are best for a recurring request type.
+- Record skill/workflow trace success so repeated trajectories can be consolidated into improved draft skills.
+
+The first forgetting rule triggers only when a memory has enough negative evidence and low utility. This is closer to "deprioritize until revalidated" than irreversible deletion.

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 import time
 from dataclasses import dataclass, field
@@ -18,6 +19,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping, MutableMapping, Sequence
 from uuid import uuid4
+
+
+def _env_enabled(name: str, default: bool = True) -> bool:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() not in {"0", "false", "no", "off"}
 
 
 def _utc_now() -> str:
@@ -58,6 +66,58 @@ def _context_abstract(ctx: Any) -> str:
     return str(getattr(ctx, "abstract", "") or "")
 
 
+def _query_pattern(query: str) -> str:
+    tokens = re.findall(r"[\w\u4e00-\u9fff]+", query.lower())
+    useful = [token for token in tokens if len(token) > 1][:8]
+    return "-".join(useful) or "empty-query"
+
+
+@dataclass
+class EvolutionConfig:
+    track_access: bool = True
+    feedback_learning: bool = True
+    utility_rerank: bool = True
+    forgetting: bool = False
+    route_stats: bool = True
+    skill_trace: bool = True
+    utility_weight: float = 0.10
+    hotness_weight: float = 0.05
+    suppression_penalty: float = 0.35
+    suppression_threshold: float = -0.35
+    suppression_min_negative: int = 2
+
+    @classmethod
+    def from_env(cls) -> "EvolutionConfig":
+        return cls(
+            track_access=_env_enabled("OPENVIKING_MEMORY_EVOLUTION_TRACK_ACCESS", True),
+            feedback_learning=_env_enabled("OPENVIKING_MEMORY_EVOLUTION_FEEDBACK", True),
+            utility_rerank=_env_enabled("OPENVIKING_MEMORY_EVOLUTION_RERANK", True),
+            forgetting=_env_enabled("OPENVIKING_MEMORY_EVOLUTION_FORGETTING", False),
+            route_stats=_env_enabled("OPENVIKING_MEMORY_EVOLUTION_ROUTE_STATS", True),
+            skill_trace=_env_enabled("OPENVIKING_MEMORY_EVOLUTION_SKILL_TRACE", True),
+            utility_weight=float(os.environ.get("OPENVIKING_MEMORY_EVOLUTION_UTILITY_WEIGHT", "0.10")),
+            hotness_weight=float(os.environ.get("OPENVIKING_MEMORY_EVOLUTION_HOTNESS_WEIGHT", "0.05")),
+            suppression_penalty=float(os.environ.get("OPENVIKING_MEMORY_EVOLUTION_SUPPRESSION_PENALTY", "0.35")),
+            suppression_threshold=float(os.environ.get("OPENVIKING_MEMORY_EVOLUTION_SUPPRESSION_THRESHOLD", "-0.35")),
+            suppression_min_negative=int(os.environ.get("OPENVIKING_MEMORY_EVOLUTION_SUPPRESSION_MIN_NEGATIVE", "2")),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "track_access": self.track_access,
+            "feedback_learning": self.feedback_learning,
+            "utility_rerank": self.utility_rerank,
+            "forgetting": self.forgetting,
+            "route_stats": self.route_stats,
+            "skill_trace": self.skill_trace,
+            "utility_weight": self.utility_weight,
+            "hotness_weight": self.hotness_weight,
+            "suppression_penalty": self.suppression_penalty,
+            "suppression_threshold": self.suppression_threshold,
+            "suppression_min_negative": self.suppression_min_negative,
+        }
+
+
 @dataclass
 class MemoryStat:
     uri: str
@@ -70,8 +130,12 @@ class MemoryStat:
     judge_correct: int = 0
     judge_wrong: int = 0
     utility_q: float = 0.0
+    effective_weight: float = 1.0
+    suppressed: bool = False
+    suppression_reason: str = ""
     first_accessed_at: str = ""
     last_accessed_at: str = ""
+    last_feedback_at: str = ""
     co_access: dict[str, int] = field(default_factory=dict)
 
     @classmethod
@@ -87,8 +151,12 @@ class MemoryStat:
             judge_correct=int(data.get("judge_correct", 0) or 0),
             judge_wrong=int(data.get("judge_wrong", 0) or 0),
             utility_q=float(data.get("utility_q", 0.0) or 0.0),
+            effective_weight=float(data.get("effective_weight", 1.0) or 1.0),
+            suppressed=bool(data.get("suppressed", False)),
+            suppression_reason=str(data.get("suppression_reason", "") or ""),
             first_accessed_at=str(data.get("first_accessed_at", "") or ""),
             last_accessed_at=str(data.get("last_accessed_at", "") or ""),
+            last_feedback_at=str(data.get("last_feedback_at", "") or ""),
             co_access=dict(data.get("co_access", {}) or {}),
         )
 
@@ -104,8 +172,12 @@ class MemoryStat:
             "judge_correct": self.judge_correct,
             "judge_wrong": self.judge_wrong,
             "utility_q": round(self.utility_q, 6),
+            "effective_weight": round(self.effective_weight, 6),
+            "suppressed": self.suppressed,
+            "suppression_reason": self.suppression_reason,
             "first_accessed_at": self.first_accessed_at,
             "last_accessed_at": self.last_accessed_at,
+            "last_feedback_at": self.last_feedback_at,
             "co_access": dict(sorted(self.co_access.items(), key=lambda item: (-item[1], item[0]))),
         }
 
@@ -113,12 +185,15 @@ class MemoryStat:
 class MemoryEvolutionStore:
     """File-backed store for memory access and feedback signals."""
 
-    def __init__(self, workspace: str | Path):
+    def __init__(self, workspace: str | Path, config: EvolutionConfig | None = None):
         self.workspace = Path(workspace).expanduser()
+        self.config = config or EvolutionConfig.from_env()
         self.root = self.workspace / "evolution"
         self.root.mkdir(parents=True, exist_ok=True)
         self.access_log_path = self.root / "access_log.jsonl"
         self.stats_path = self.root / "memory_stats.json"
+        self.query_stats_path = self.root / "query_stats.json"
+        self.skill_trace_path = self.root / "skill_traces.json"
         self.drafts_path = self.root / "drafts"
         self.drafts_path.mkdir(parents=True, exist_ok=True)
 
@@ -151,6 +226,42 @@ class MemoryEvolutionStore:
         with self.access_log_path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(event, ensure_ascii=False) + "\n")
 
+    def _load_json_mapping(self, path: Path, root_key: str) -> dict[str, Any]:
+        if not path.exists():
+            return {}
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        payload = data.get(root_key, data)
+        return payload if isinstance(payload, dict) else {}
+
+    def _write_json_mapping(self, path: Path, root_key: str, values: Mapping[str, Any]) -> None:
+        payload = {"updated_at": _utc_now(), root_key: values}
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(path)
+
+    def _refresh_suppression(self, stat: MemoryStat) -> None:
+        negative = stat.negative_feedback + stat.judge_wrong
+        if (
+            self.config.forgetting
+            and negative >= self.config.suppression_min_negative
+            and stat.utility_q <= self.config.suppression_threshold
+        ):
+            stat.suppressed = True
+            stat.effective_weight = max(0.0, 1.0 - self.config.suppression_penalty)
+            stat.suppression_reason = (
+                f"utility_q={stat.utility_q:.3f}, negative={negative}, "
+                f"threshold={self.config.suppression_threshold}"
+            )
+        else:
+            stat.suppressed = False
+            stat.effective_weight = 1.0
+            stat.suppression_reason = ""
+
     def record_retrieval(
         self,
         query: str,
@@ -161,6 +272,19 @@ class MemoryEvolutionStore:
         metadata: Mapping[str, Any] | None = None,
     ) -> str:
         query_id = str(uuid4())
+        if not self.config.track_access:
+            self._append_event(
+                {
+                    "event": "retrieval_skipped",
+                    "query_id": query_id,
+                    "timestamp": _utc_now(),
+                    "source": source,
+                    "query": query,
+                    "reason": "track_access_disabled",
+                    "metadata": dict(metadata or {}),
+                }
+            )
+            return query_id
         now = _utc_now()
         stats = self._load_stats()
         uris = [_context_uri(ctx) for ctx in contexts if _context_uri(ctx)]
@@ -181,9 +305,12 @@ class MemoryEvolutionStore:
             for other_uri in uris:
                 if other_uri and other_uri != uri:
                     stat.co_access[other_uri] = int(stat.co_access.get(other_uri, 0)) + 1
+            self._refresh_suppression(stat)
             stats[uri] = stat
 
         self._write_stats(stats)
+        if self.config.route_stats:
+            self.record_route_event(query=query, source=source, query_id=query_id)
         self._append_event(
             {
                 "event": "retrieval",
@@ -216,9 +343,22 @@ class MemoryEvolutionStore:
         reason: str = "",
         query: str = "",
     ) -> None:
+        normalized = signal.strip().lower()
+        if not self.config.feedback_learning:
+            self._append_event(
+                {
+                    "event": "feedback_skipped",
+                    "query_id": query_id,
+                    "timestamp": _utc_now(),
+                    "uri": uri,
+                    "query": query,
+                    "signal": signal,
+                    "reason": "feedback_learning_disabled",
+                }
+            )
+            return
         stats = self._load_stats()
         stat = stats.get(uri) or MemoryStat(uri=uri)
-        normalized = signal.strip().lower()
         if normalized in {"positive", "correct", "judge_correct", "success"}:
             stat.positive_feedback += 1
             if normalized == "judge_correct":
@@ -228,8 +368,12 @@ class MemoryEvolutionStore:
             if normalized == "judge_wrong":
                 stat.judge_wrong += 1
         stat.utility_q = self.compute_utility(stat)
+        stat.last_feedback_at = _utc_now()
+        self._refresh_suppression(stat)
         stats[uri] = stat
         self._write_stats(stats)
+        if self.config.route_stats and query:
+            self.record_route_feedback(query=query, signal=normalized)
         self._append_event(
             {
                 "event": "feedback",
@@ -261,13 +405,18 @@ class MemoryEvolutionStore:
 
     def adjusted_score(self, uri: str, semantic_score: float) -> float:
         stat = self._load_stats().get(uri)
-        if not stat:
+        if not stat or not self.config.utility_rerank:
             return semantic_score
         utility = self.compute_utility(stat)
         hotness = self.hotness(stat.access_count)
-        return semantic_score + 0.10 * utility + 0.05 * hotness
+        adjusted = semantic_score + self.config.utility_weight * utility + self.config.hotness_weight * hotness
+        if self.config.forgetting and stat.suppressed:
+            adjusted -= self.config.suppression_penalty
+        return adjusted
 
     def rerank_contexts(self, contexts: Sequence[Any]) -> list[Any]:
+        if not self.config.utility_rerank:
+            return list(contexts)
         stats = self._load_stats()
 
         def score(ctx: Any) -> float:
@@ -276,7 +425,11 @@ class MemoryEvolutionStore:
             stat = stats.get(uri)
             if not stat:
                 return semantic
-            return semantic + 0.10 * self.compute_utility(stat) + 0.05 * self.hotness(stat.access_count)
+            adjusted = semantic + self.config.utility_weight * self.compute_utility(stat)
+            adjusted += self.config.hotness_weight * self.hotness(stat.access_count)
+            if self.config.forgetting and stat.suppressed:
+                adjusted -= self.config.suppression_penalty
+            return adjusted
 
         ranked = list(contexts)
         for ctx in ranked:
@@ -305,14 +458,96 @@ class MemoryEvolutionStore:
         pairs.sort(key=lambda item: (-item[2], item[0], item[1]))
         return pairs
 
+    def record_route_event(self, *, query: str, source: str, query_id: str = "") -> None:
+        if not self.config.route_stats:
+            return
+        pattern = _query_pattern(query)
+        stats = self._load_json_mapping(self.query_stats_path, "patterns")
+        item = dict(stats.get(pattern, {}) or {})
+        item["query_count"] = int(item.get("query_count", 0) or 0) + 1
+        item["last_query"] = query
+        item["last_query_id"] = query_id
+        item["last_source"] = source
+        source_counts = dict(item.get("source_counts", {}) or {})
+        source_counts[source] = int(source_counts.get(source, 0) or 0) + 1
+        item["source_counts"] = source_counts
+        item["updated_at"] = _utc_now()
+        stats[pattern] = item
+        self._write_json_mapping(self.query_stats_path, "patterns", stats)
+
+    def record_route_feedback(self, *, query: str, signal: str) -> None:
+        if not self.config.route_stats:
+            return
+        pattern = _query_pattern(query)
+        stats = self._load_json_mapping(self.query_stats_path, "patterns")
+        item = dict(stats.get(pattern, {}) or {})
+        source = str(item.get("last_source", "") or "")
+        if not source:
+            return
+        route_feedback = dict(item.get("route_feedback", {}) or {})
+        source_feedback = dict(route_feedback.get(source, {}) or {})
+        key = "positive" if signal in {"positive", "correct", "judge_correct", "success"} else "negative"
+        source_feedback[key] = int(source_feedback.get(key, 0) or 0) + 1
+        route_feedback[source] = source_feedback
+        item["route_feedback"] = route_feedback
+        item["updated_at"] = _utc_now()
+        stats[pattern] = item
+        self._write_json_mapping(self.query_stats_path, "patterns", stats)
+
+    def record_skill_trace(
+        self,
+        *,
+        skill_name: str,
+        query: str,
+        steps: Sequence[str],
+        signal: str,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> None:
+        if not self.config.skill_trace:
+            return
+        normalized = signal.strip().lower()
+        traces = self._load_json_mapping(self.skill_trace_path, "skills")
+        item = dict(traces.get(skill_name, {}) or {})
+        item["call_count"] = int(item.get("call_count", 0) or 0) + 1
+        if normalized in {"positive", "correct", "judge_correct", "success"}:
+            item["success_count"] = int(item.get("success_count", 0) or 0) + 1
+        elif normalized in {"negative", "wrong", "judge_wrong", "failure"}:
+            item["failure_count"] = int(item.get("failure_count", 0) or 0) + 1
+        step_counts = dict(item.get("step_counts", {}) or {})
+        for step in steps:
+            step_counts[str(step)] = int(step_counts.get(str(step), 0) or 0) + 1
+        item["step_counts"] = dict(sorted(step_counts.items(), key=lambda entry: (-entry[1], entry[0])))
+        item["last_query"] = query
+        item["last_signal"] = signal
+        item["last_metadata"] = dict(metadata or {})
+        item["updated_at"] = _utc_now()
+        traces[skill_name] = item
+        self._write_json_mapping(self.skill_trace_path, "skills", traces)
+        self._append_event(
+            {
+                "event": "skill_trace",
+                "timestamp": _utc_now(),
+                "skill_name": skill_name,
+                "query": query,
+                "steps": list(steps),
+                "signal": signal,
+                "metadata": dict(metadata or {}),
+            }
+        )
+
     def snapshot(self) -> dict[str, Any]:
         stats = self._load_stats()
         return {
             "workspace": str(self.workspace),
+            "config": self.config.to_dict(),
             "stats_path": str(self.stats_path),
             "access_log_path": str(self.access_log_path),
+            "query_stats_path": str(self.query_stats_path),
+            "skill_trace_path": str(self.skill_trace_path),
             "memory_count": len(stats),
             "memories": {uri: stat.to_dict() for uri, stat in sorted(stats.items())},
+            "query_patterns": self._load_json_mapping(self.query_stats_path, "patterns"),
+            "skill_traces": self._load_json_mapping(self.skill_trace_path, "skills"),
         }
 
     def write_draft(self, kind: str, name: str, content: str) -> Path:
@@ -321,4 +556,3 @@ class MemoryEvolutionStore:
         path = target_dir / f"{_safe_filename(name)}.md"
         path.write_text(content, encoding="utf-8")
         return path
-
