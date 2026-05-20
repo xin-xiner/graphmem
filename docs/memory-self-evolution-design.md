@@ -258,3 +258,28 @@ Switches:
 - `OPENVIKING_MEMORY_EVOLUTION_SKILL_TRACE=0` disables skill trace stats.
 
 The first implementation is deterministic and inspectable. It does not rewrite installed skills; it emits drafts and route reports for ablation runs.
+
+## Module 9: Dataset Download and Ablation Experiments
+
+Files:
+
+- `benchmark/streambench/download_streambench.py`
+- `benchmark/evomemory/download_evomemory.py`
+- `benchmark/memory_evolution/run_ablation_simulation.py`
+
+Purpose:
+
+- Download full StreamBench splits from HuggingFace into ignored local JSONL files.
+- Download/copy the Evo-Memory benchmark JSON files into an ignored local data directory.
+- Run deterministic ablation experiments with and without evolution strategies.
+- Use dataset feedback as supervision:
+  - StreamBench `supporting_facts.title` is positive evidence; distractor context is negative when ranked above support.
+  - Evo-Memory `answer`, `category`, and `type` are task feedback labels for repeated workflow/memory patterns.
+- Save experiment records that show each trigger:
+  - positive/negative feedback update;
+  - memory suppression/downweighting;
+  - co-access consolidation candidate;
+  - route recommendation;
+  - skill trace and draft skill generation.
+
+The offline ablation does not replace online bot evaluation. It gives a cheap, deterministic way to compare retrieval/ranking evolution before spending API budget.
