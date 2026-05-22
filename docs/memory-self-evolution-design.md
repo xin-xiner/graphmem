@@ -361,3 +361,65 @@ Proposed bridge artifacts:
 - `dspy_blueprint.json`: optimizer search space and metric definitions.
 
 The bridge should read existing evolution outputs and avoid importing DSPy by default. A later runner can set `PYTHONPATH=D:\xin\Project\dspy` and consume the exported files using the local DSPy package.
+
+## Module 12: Dream Mode
+
+Files:
+
+- `openviking/retrieve/memory_dream.py`
+- `benchmark/memory_evolution/run_dream.py`
+
+Purpose:
+
+- Run a full offline "dream" pass over memory, feedback, trace, route, todo, and risk signals.
+- Produce inspectable proposals for memory cleaning, memory consolidation, experience abstraction, skill generation/optimization, todo discovery, and risk prediction.
+- Support multiple analyzers: deterministic rules for cheap tests, and LLM analyzers for higher-quality abstraction when enabled.
+- Keep mutation behind explicit apply policies. The implementation can generate complete proposals, but source memories and installed skills are not changed unless auto-apply is enabled and validations pass.
+
+Configuration:
+
+| Capability | Switch | Default | Output |
+| --- | --- | --- | --- |
+| Dream mode | `OPENVIKING_DREAM_ENABLE` | `1` | Enables the offline runner. |
+| Memory cleaning | `OPENVIKING_DREAM_MEMORY_CLEANING` | `1` | `memory_cleaning_proposals.json` |
+| Memory consolidation | `OPENVIKING_DREAM_MEMORY_CONSOLIDATION` | `1` | `consolidation_proposals.json` |
+| Experience abstraction | `OPENVIKING_DREAM_EXPERIENCE_ABSTRACTION` | `1` | `experience_cards.json` |
+| Skill generation/optimization | `OPENVIKING_DREAM_SKILL_EVOLUTION` | `1` | `skill_proposals.json` and draft `SKILL.md` files |
+| Todo discovery | `OPENVIKING_DREAM_TODO_DISCOVERY` | `1` | `todo_cards.json` |
+| Risk prediction | `OPENVIKING_DREAM_RISK_PREDICTION` | `1` | `risk_cards.json` |
+| Analyzer backend | `OPENVIKING_DREAM_ANALYZER` | `deterministic` | `deterministic`, `llm`, or `hybrid` |
+| LLM refinement | `OPENVIKING_DREAM_LLM_REFINE` | `0` | Refines deterministic clusters/proposals with an LLM. |
+| Max cluster size | `OPENVIKING_DREAM_MAX_CLUSTER_SIZE` | `20` | Bounds per-cluster context sent to analyzers. |
+| Max clusters | `OPENVIKING_DREAM_MAX_CLUSTERS` | `50` | Bounds dream pass size for tests and scheduled runs. |
+| Proactive suggestions | `OPENVIKING_DREAM_PROACTIVE_SUGGESTIONS` | `1` | `proactive_suggestions.json` |
+| Eval before apply | `OPENVIKING_DREAM_REQUIRE_EVAL` | `1` | Requires validation before auto apply. |
+| Auto apply | `OPENVIKING_DREAM_AUTO_APPLY` | `0` | Reserved; first version never mutates source memories. |
+
+Output layout:
+
+```text
+<workspace>/evolution/dream/
+  dream_runs.jsonl
+  latest_report.json
+  reports/<run_id>.json
+  memory_cleaning_proposals.json
+  consolidation_proposals.json
+  experience_cards.json
+  skill_proposals.json
+  todo_cards.json
+  risk_cards.json
+  proactive_suggestions.json
+  apply_plan.json
+```
+
+Implementation notes:
+
+- Memory cleaning is driven by negative feedback, suppression, low utility, missing abstracts, and duplicate abstracts.
+- Consolidation is driven by co-access pairs and high-access memory groups.
+- Experience cards are generated from recurring query patterns, high positive feedback, and repeated route/skill traces.
+- Skill proposals are generated from `skill_traces.json` and successful repeated query patterns.
+- Todo discovery in the deterministic MVP is keyword/pattern based over recent queries and abstracts.
+- Risk prediction is based on repeated negative feedback, suppressed memories, stale open todos, and failed skill traces.
+- All artifacts include evidence URIs or source fields so a later LLM pass can explain or refine them without scanning the full memory store.
+- The production path is `collect -> cluster -> analyze -> validate -> propose -> optional apply`.
+- The low-cost test path uses the same pipeline with `OPENVIKING_DREAM_ANALYZER=deterministic`, small `--limit`, and auto-apply disabled.
