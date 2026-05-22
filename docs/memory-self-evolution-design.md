@@ -470,3 +470,27 @@ Configuration:
 | Skill clusters | `OPENVIKING_DREAM_CLUSTER_SKILL` | `1` |
 
 The write-time todo capture must stay cheap: no LLM, no vector search, and no mutation to the original memory. It only appends an auditable candidate with evidence URI and confidence.
+
+## Module 14: Dream Package Refactor
+
+Files:
+
+- `openviking/retrieve/memory_dream/__init__.py`
+- `openviking/retrieve/memory_dream/config.py`
+- `openviking/retrieve/memory_dream/utils.py`
+- `openviking/retrieve/memory_dream/todo.py`
+- `openviking/retrieve/memory_dream/clusters.py`
+- `openviking/retrieve/memory_dream/proposals.py`
+- `openviking/retrieve/memory_dream/engine.py`
+
+Purpose:
+
+- Replace the single large `memory_dream.py` module with a package.
+- Keep public imports stable: `from openviking.retrieve.memory_dream import DreamConfig, DreamEngine, capture_todo_candidate`.
+- Put common types/configuration in small shared modules.
+- Keep each core capability isolated:
+  - `clusters.py` builds multi-view dream clusters;
+  - `proposals.py` turns clusters/signals into cleaning, consolidation, experience, skill, todo, risk, proactive, and apply-plan proposals;
+  - `todo.py` handles write-time lightweight todo capture;
+  - `engine.py` orchestrates collect -> cluster -> propose -> persist.
+- Preserve deterministic behavior and low-cost tests while keeping LLM/hybrid analyzer extension points in the config.
