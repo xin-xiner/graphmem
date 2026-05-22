@@ -481,6 +481,13 @@ Files:
 - `openviking/retrieve/memory_dream/todo.py`
 - `openviking/retrieve/memory_dream/clusters.py`
 - `openviking/retrieve/memory_dream/proposals.py`
+- `openviking/retrieve/memory_dream/cleaning.py`
+- `openviking/retrieve/memory_dream/consolidation.py`
+- `openviking/retrieve/memory_dream/experience.py`
+- `openviking/retrieve/memory_dream/skills.py`
+- `openviking/retrieve/memory_dream/todo_cards.py`
+- `openviking/retrieve/memory_dream/risks.py`
+- `openviking/retrieve/memory_dream/proactive.py`
 - `openviking/retrieve/memory_dream/engine.py`
 
 Purpose:
@@ -490,7 +497,8 @@ Purpose:
 - Put common types/configuration in small shared modules.
 - Keep each core capability isolated:
   - `clusters.py` builds multi-view dream clusters;
-  - `proposals.py` turns clusters/signals into cleaning, consolidation, experience, skill, todo, risk, proactive, and apply-plan proposals;
+  - `proposals.py` aggregates capability-specific proposal builders;
+  - `cleaning.py`, `consolidation.py`, `experience.py`, `skills.py`, `todo_cards.py`, `risks.py`, and `proactive.py` each implement one Dream capability;
   - `todo.py` handles write-time lightweight todo capture;
   - `engine.py` orchestrates collect -> cluster -> propose -> persist.
 - Preserve deterministic behavior and low-cost tests while keeping LLM/hybrid analyzer extension points in the config.
