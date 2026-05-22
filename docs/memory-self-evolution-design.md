@@ -423,3 +423,50 @@ Implementation notes:
 - All artifacts include evidence URIs or source fields so a later LLM pass can explain or refine them without scanning the full memory store.
 - The production path is `collect -> cluster -> analyze -> validate -> propose -> optional apply`.
 - The low-cost test path uses the same pipeline with `OPENVIKING_DREAM_ANALYZER=deterministic`, small `--limit`, and auto-apply disabled.
+
+## Module 13: Dream Clustering and Todo Capture
+
+Files:
+
+- `openviking/retrieve/memory_dream.py`
+- `openviking/storage/viking_fs.py`
+
+Purpose:
+
+- Add the multi-view clustering discussed for heterogeneous memories:
+  - keyword/topic clusters;
+  - entity/person/project clusters;
+  - task-intent clusters;
+  - question-type clusters;
+  - co-access clusters;
+  - feedback-competition clusters;
+  - timeline-window clusters;
+  - graph/community clusters over the co-access graph;
+  - skill-trace clusters.
+- Add the six experience abstraction routes:
+  - task experience;
+  - question-type experience;
+  - failure-mode experience;
+  - success-path experience;
+  - entity/domain experience;
+  - contrastive success-vs-failure experience.
+- Add lightweight todo capture at memory-write time. This is separate from Dream's offline todo review:
+  - online/lightweight path records `todo_candidates.jsonl` when written memory content contains task/deadline/blocker language;
+  - offline Dream reads candidates, deduplicates, links evidence, and emits `todo_cards.json`.
+
+Configuration:
+
+| Capability | Switch | Default |
+| --- | --- | --- |
+| Todo capture on memory write | `OPENVIKING_DREAM_TODO_CAPTURE_ON_WRITE` | `1` |
+| Keyword clusters | `OPENVIKING_DREAM_CLUSTER_KEYWORD` | `1` |
+| Entity clusters | `OPENVIKING_DREAM_CLUSTER_ENTITY` | `1` |
+| Task clusters | `OPENVIKING_DREAM_CLUSTER_TASK` | `1` |
+| Question clusters | `OPENVIKING_DREAM_CLUSTER_QUESTION` | `1` |
+| Co-access clusters | `OPENVIKING_DREAM_CLUSTER_COACCESS` | `1` |
+| Feedback-competition clusters | `OPENVIKING_DREAM_CLUSTER_FEEDBACK` | `1` |
+| Timeline clusters | `OPENVIKING_DREAM_CLUSTER_TIMELINE` | `1` |
+| Graph/community clusters | `OPENVIKING_DREAM_CLUSTER_GRAPH` | `1` |
+| Skill clusters | `OPENVIKING_DREAM_CLUSTER_SKILL` | `1` |
+
+The write-time todo capture must stay cheap: no LLM, no vector search, and no mutation to the original memory. It only appends an auditable candidate with evidence URI and confidence.
