@@ -401,6 +401,7 @@ class VikingFS:
         if isinstance(data, str):
             data = data.encode("utf-8")
 
+        self._capture_dream_todo_from_write(uri, data)
         data = await self._encrypt_content(data, ctx=ctx)
         return self.agfs.write(path, data)
 
@@ -1459,6 +1460,34 @@ class VikingFS:
             logger.warning("[MemoryEvolution] failed to record/rerank retrieval: %s", e)
         return find_result
 
+    def _capture_dream_todo_from_write(self, uri: str, content: Union[str, bytes]) -> None:
+        if os.environ.get("OPENVIKING_DREAM_TODO_CAPTURE_ON_WRITE", "1").strip().lower() in {"0", "false", "no", "off"}:
+            return
+        if "/dream/" in uri or "/evolution/" in uri:
+            return
+        text = content
+        if isinstance(content, bytes):
+            try:
+                text = content.decode("utf-8")
+            except UnicodeDecodeError:
+                return
+        if not isinstance(text, str) or not text.strip():
+            return
+        try:
+            store = self._get_memory_evolution_store()
+            if not store:
+                return
+            from openviking.retrieve.memory_dream import capture_todo_candidate
+
+            capture_todo_candidate(
+                store.workspace,
+                source_text=text,
+                source_uri=uri,
+                source="vikingfs.write",
+            )
+        except Exception as e:
+            logger.warning("[DreamTodo] failed to capture todo candidate from write: %s", e)
+
     # ========== Relation Management ==========
 
     async def link(
@@ -1996,7 +2025,10 @@ class VikingFS:
         await self._ensure_parent_dirs(path)
 
         if isinstance(content, str):
+            self._capture_dream_todo_from_write(uri, content)
             content = content.encode("utf-8")
+        else:
+            self._capture_dream_todo_from_write(uri, content)
 
         content = await self._encrypt_content(content, ctx=ctx)
         self.agfs.write(path, content)
@@ -2117,6 +2149,7 @@ class VikingFS:
                 raise
 
             await self._ensure_parent_dirs(path)
+            self._capture_dream_todo_from_write(uri, content)
             final_content = (existing + content).encode("utf-8")
             final_content = await self._encrypt_content(final_content, ctx=ctx)
             self.agfs.write(path, final_content)
