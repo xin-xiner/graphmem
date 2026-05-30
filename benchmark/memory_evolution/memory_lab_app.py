@@ -1,4 +1,4 @@
-# Copyright (c) 2026 Beijing Volcano Engine Technology Co., Ltd.
+﻿# Copyright (c) 2026 Beijing Volcano Engine Technology Co., Ltd.
 # SPDX-License-Identifier: AGPL-3.0
 """Small local UI for testing memory evolution and Dream mode."""
 
@@ -626,6 +626,18 @@ HTML = r"""<!doctype html>
       line-height: 1.45;
       font-size: 12px;
     }
+    .detail-view {
+      margin: 0;
+      max-height: 520px;
+      overflow: auto;
+      border-radius: 8px;
+      border: 1px solid var(--line);
+      background: #fff;
+      color: var(--ink);
+      padding: 10px;
+      line-height: 1.45;
+      font-size: 13px;
+    }
     .hint { color: var(--muted); font-size: 12px; line-height: 1.5; }
     .path { overflow-wrap: anywhere; color: var(--muted); }
     .pill {
@@ -639,6 +651,41 @@ HTML = r"""<!doctype html>
       margin-right: 4px;
       margin-top: 5px;
     }
+    .todo-item {
+      display: inline-flex;
+      align-items: center;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      padding: 4px 10px;
+      margin: 2px 6px 4px 0;
+      background: #f5f8fb;
+      color: #10334b;
+      cursor: pointer;
+      width: fit-content;
+      max-width: 100%;
+    }
+    .todo-item.active {
+      background: #e5f1ff;
+      border-color: #6fb4f7;
+    }
+    .todo-group {
+      margin-top: 6px;
+    }
+    .todo-group small {
+      color: var(--muted);
+      display: block;
+      margin-bottom: 4px;
+    }
+    .todo-list {
+      margin: 6px 0 0;
+      padding-left: 20px;
+      color: var(--ink);
+    }
+    .todo-list li {
+      margin-bottom: 6px;
+      line-height: 1.45;
+      overflow-wrap: anywhere;
+    }
     @media (max-width: 920px) {
       main { grid-template-columns: 1fr; }
       .metrics { grid-template-columns: repeat(2, minmax(120px, 1fr)); }
@@ -650,84 +697,84 @@ HTML = r"""<!doctype html>
 <body>
   <header>
     <h1>OpenViking Memory Lab</h1>
-    <div class="status" id="status">初始化中</div>
+    <div class="status" id="status">鍒濆鍖栦腑</div>
   </header>
   <main>
     <div class="left">
       <section>
-        <div class="section-head"><h2>发起消息</h2><button class="ghost" id="refreshBtn" title="刷新状态">刷新</button></div>
+        <div class="section-head"><h2>鍙戣捣娑堟伅</h2><button class="ghost" id="refreshBtn" title="鍒锋柊鐘舵€?>鍒锋柊</button></div>
         <div class="body">
           <div class="row">
-            <div><label for="speaker">角色</label><input id="speaker" value="user"></div>
-            <div><label for="tags">标签</label><input id="tags" placeholder="project,todo,risk"></div>
+            <div><label for="speaker">瑙掕壊</label><input id="speaker" value="user"></div>
+            <div><label for="tags">鏍囩</label><input id="tags" placeholder="project,todo,risk"></div>
           </div>
-          <label for="message">消息内容</label>
-          <textarea id="message" placeholder="例如：Need to verify the retry policy tomorrow."></textarea>
+          <label for="message">娑堟伅鍐呭</label>
+          <textarea id="message" placeholder="渚嬪锛歂eed to verify the retry policy tomorrow."></textarea>
           <div class="controls" style="margin-top: 10px">
-            <button id="sendBtn" title="写入消息并记录一次检索访问">发送并存储</button>
-            <button class="secondary" id="seedBtn" title="写入几条内置样例">加入样例</button>
+            <button id="sendBtn" title="鍐欏叆娑堟伅骞惰褰曚竴娆℃绱㈣闂?>鍙戦€佸苟瀛樺偍</button>
+            <button class="secondary" id="seedBtn" title="鍐欏叆鍑犳潯鍐呯疆鏍蜂緥">鍔犲叆鏍蜂緥</button>
           </div>
-          <p class="hint">消息会写入测试 workspace，同时记录 retrieval access；像 need / todo / 需要 这样的内容会触发轻量 todo candidate 捕获。</p>
+          <p class="hint">娑堟伅浼氬啓鍏ユ祴璇?workspace锛屽悓鏃惰褰?retrieval access锛涘儚 need / todo / 闇€瑕?杩欐牱鐨勫唴瀹逛細瑙﹀彂杞婚噺 todo candidate 鎹曡幏銆?/p>
         </div>
       </section>
       <section>
-        <div class="section-head"><h2>导入数据集样例</h2></div>
+        <div class="section-head"><h2>瀵煎叆鏁版嵁闆嗘牱渚?/h2></div>
         <div class="body">
           <div class="row">
             <div>
-              <label for="dataset">数据集</label>
+              <label for="dataset">鏁版嵁闆?/label>
               <select id="dataset">
                 <option value="locomo">LoCoMo</option>
                 <option value="streambench">StreamBench</option>
                 <option value="evomemory">Evo-Memory</option>
               </select>
             </div>
-            <div><label for="datasetLimit">逐条导入数</label><input id="datasetLimit" type="number" min="1" max="200" value="5"></div>
+            <div><label for="datasetLimit">閫愭潯瀵煎叆鏁?/label><input id="datasetLimit" type="number" min="1" max="200" value="5"></div>
           </div>
           <div class="controls">
-            <button id="importDatasetBtn" title="按上方配置逐条读入样例到当前记忆空间">逐条导入样例</button>
+            <button id="importDatasetBtn" title="鎸変笂鏂归厤缃€愭潯璇诲叆鏍蜂緥鍒板綋鍓嶈蹇嗙┖闂?>閫愭潯瀵煎叆鏍蜂緥</button>
           </div>
-          <p class="hint">默认读取 LoCoMo locomo10.json，StreamBench hotpotqa_distract_test_sample.jsonl，Evo-Memory data/*.json。</p>
+          <p class="hint">榛樿璇诲彇 LoCoMo locomo10.json锛孲treamBench hotpotqa_distract_test_sample.jsonl锛孍vo-Memory data/*.json銆?/p>
         </div>
       </section>
       <section>
-        <div class="section-head"><h2>一键切换记忆空间</h2></div>
+        <div class="section-head"><h2>涓€閿垏鎹㈣蹇嗙┖闂?/h2></div>
         <div class="body">
           <div class="row">
-            <div><label for="workspaceInput">目标空间</label><input id="workspaceInput" value="result/memory_lab_workspace_locomo"></div>
-            <div><label for="workspacePreset">预设空间</label><select id="workspacePreset"></select></div>
+            <div><label for="workspaceInput">鐩爣绌洪棿</label><input id="workspaceInput" value="result/memory_lab_workspace_locomo"></div>
+            <div><label for="workspacePreset">棰勮绌洪棿</label><select id="workspacePreset"></select></div>
           </div>
           <div class="controls">
-            <button id="switchWorkspaceBtn" class="secondary" title="切换到输入路径空间">切换空间</button>
-            <button id="switchPresetBtn" class="ghost" title="快速切换到选中预设空间">切换到预设</button>
+            <button id="switchWorkspaceBtn" class="secondary" title="鍒囨崲鍒拌緭鍏ヨ矾寰勭┖闂?>鍒囨崲绌洪棿</button>
+            <button id="switchPresetBtn" class="ghost" title="蹇€熷垏鎹㈠埌閫変腑棰勮绌洪棿">鍒囨崲鍒伴璁?/button>
           </div>
-          <p class="hint">切换后消息、记忆事件和 Dream 输出都会落到新空间。适合对照不同数据集的进化效果。</p>
+          <p class="hint">鍒囨崲鍚庢秷鎭€佽蹇嗕簨浠跺拰 Dream 杈撳嚭閮戒細钀藉埌鏂扮┖闂淬€傞€傚悎瀵圭収涓嶅悓鏁版嵁闆嗙殑杩涘寲鏁堟灉銆?/p>
         </div>
       </section>
       <section>
-        <div class="section-head"><h2>触发整理</h2></div>
+        <div class="section-head"><h2>瑙﹀彂鏁寸悊</h2></div>
         <div class="body">
           <div class="row">
-            <div><label for="limitEvents">事件上限</label><input id="limitEvents" type="number" min="0" max="5000" value="200"></div>
-            <div><label for="maxClusters">Cluster 上限</label><input id="maxClusters" type="number" min="1" max="200" value="20"></div>
+            <div><label for="limitEvents">浜嬩欢涓婇檺</label><input id="limitEvents" type="number" min="0" max="5000" value="200"></div>
+            <div><label for="maxClusters">Cluster 涓婇檺</label><input id="maxClusters" type="number" min="1" max="200" value="20"></div>
           </div>
           <div class="controls">
-            <button id="dreamAll">全部 Dream</button>
-            <button class="secondary" id="dreamMemory">记忆整理</button>
-            <button class="secondary" id="dreamSkills">Skill 整理</button>
-            <button class="secondary" id="dreamTodos">Todo 发掘</button>
+            <button id="dreamAll">鍏ㄩ儴 Dream</button>
+            <button class="secondary" id="dreamMemory">璁板繂鏁寸悊</button>
+            <button class="secondary" id="dreamSkills">Skill 鏁寸悊</button>
+            <button class="secondary" id="dreamTodos">Todo 鍙戞帢</button>
           </div>
-          <p class="hint">这些按钮只生成报告和候选，不会自动改写长期资产。</p>
+          <p class="hint">杩欎簺鎸夐挳鍙敓鎴愭姤鍛婂拰鍊欓€夛紝涓嶄細鑷姩鏀瑰啓闀挎湡璧勪骇銆?/p>
         </div>
       </section>
       <section>
-        <div class="section-head"><h2>消息列表</h2></div>
+        <div class="section-head"><h2>娑堟伅鍒楄〃</h2></div>
         <div class="body"><div class="list" id="messages"></div></div>
       </section>
     </div>
     <div class="right">
       <section>
-        <div class="section-head"><h2>当前存储概览</h2></div>
+        <div class="section-head"><h2>褰撳墠瀛樺偍姒傝</h2></div>
         <div class="body">
           <div class="metrics" id="metrics"></div>
           <p class="path" id="workspace"></p>
@@ -736,21 +783,21 @@ HTML = r"""<!doctype html>
       <section>
         <div class="tabs" id="tabs"></div>
         <div class="body">
-          <pre id="jsonView">{}</pre>
+          <div id="jsonView" class="detail-view"></div>
         </div>
       </section>
     </div>
   </main>
   <script>
-    const state = { data: {}, active: "latest_dream" };
+    const state = { data: {}, active: "latest_dream", selectedTodoCandidate: null };
     const tabs = [
-      ["latest_dream", "Dream 报告"],
-      ["memory_stats", "记忆统计"],
-      ["todo_candidates", "Todo 捕获"],
+      ["latest_dream", "Dream 鎶ュ憡"],
+      ["memory_stats", "璁板繂缁熻"],
+      ["todo_candidates", "Todo 鎹曡幏"],
       ["skill_traces", "Skill Trace"],
-      ["access_log", "访问日志"],
-      ["query_stats", "Query 统计"],
-      ["dream_files", "文件路径"]
+      ["access_log", "璁块棶鏃ュ織"],
+      ["query_stats", "Query 缁熻"],
+      ["dream_files", "鏂囦欢璺緞"]
     ];
     const $ = id => document.getElementById(id);
 
@@ -767,14 +814,14 @@ HTML = r"""<!doctype html>
       const d = state.data;
       const summary = (d.latest_dream && d.latest_dream.summary) || {};
       const rows = [
-        ["消息", (d.messages || []).length],
-        ["记忆条目", asCount(d.memory_stats)],
-        ["Todo 候选", (d.todo_candidates || []).length + (summary.todo_cards || 0)],
-        ["Skill 候选", summary.skill_proposals || 0],
-        ["记忆整理", (summary.memory_cleaning || 0) + (summary.memory_consolidation || 0)],
-        ["经验卡片", summary.experience_cards || 0],
-        ["风险卡片", summary.risk_cards || 0],
-        ["访问事件", (d.access_log || []).length]
+        ["娑堟伅", (d.messages || []).length],
+        ["璁板繂鏉＄洰", asCount(d.memory_stats)],
+        ["Todo 鍊欓€?, (d.todo_candidates || []).length + (summary.todo_cards || 0)],
+        ["Skill 鍊欓€?, summary.skill_proposals || 0],
+        ["璁板繂鏁寸悊", (summary.memory_cleaning || 0) + (summary.memory_consolidation || 0)],
+        ["缁忛獙鍗＄墖", summary.experience_cards || 0],
+        ["椋庨櫓鍗＄墖", summary.risk_cards || 0],
+        ["璁块棶浜嬩欢", (d.access_log || []).length]
       ];
       $("metrics").innerHTML = rows.map(([label, value]) => `<div class="metric"><b>${value}</b><span>${label}</span></div>`).join("");
       $("workspace").textContent = d.workspace ? `Workspace: ${d.workspace}` : "";
@@ -791,15 +838,98 @@ HTML = r"""<!doctype html>
         $("workspaceInput").value = d.workspace;
       }
     }
+    function todoCandidates() {
+      return Array.isArray(state.data.todo_candidates) ? state.data.todo_candidates : [];
+    }
+    function todoCards() {
+      return ((state.data.latest_dream || {}).proposals || {}).todo_cards || [];
+    }
+    function indexTodoCandidatesByMessage() {
+      const map = new Map();
+      todoCandidates().forEach((item, index) => {
+        const uri = String(item.source_uri || "").trim();
+        if (!uri) return;
+        const list = map.get(uri) || [];
+        list.push({ item, index });
+        map.set(uri, list);
+      });
+      return map;
+    }
+    function matchTodoCards(candidate) {
+      const cards = todoCards();
+      if (!candidate) return cards;
+      const sourceUri = String(candidate.source_uri || "").trim();
+      const triggerText = String(candidate.trigger_text || "").trim();
+      const sourceType = String(candidate.source || "").trim().toLowerCase();
+      const filtered = cards.filter((card) => {
+        const evidenceUris = Array.isArray(card.evidence_uris) ? card.evidence_uris.map((uri) => String(uri || "")) : [];
+        const task = String(card.task || "").trim();
+        const cardSourceUri = String(card.source_uri || "").trim();
+        const cardSourceEvent = String(card.source_event || "").trim().toLowerCase();
+        return !!(
+          (sourceUri && (cardSourceUri === sourceUri || evidenceUris.includes(sourceUri))) ||
+          (triggerText && (task.includes(triggerText) || (triggerText.includes(task) && task.length > 30))) ||
+          (sourceType && cardSourceEvent === sourceType)
+        );
+      });
+      return filtered.length ? filtered : cards;
+    }
+        function renderTodoCandidateButtonsFromMessage(itemUri) {
+      const grouped = indexTodoCandidatesByMessage();
+      const candidates = grouped.get(itemUri) || [];
+      if (!candidates.length) return "";
+      const buttons = candidates.map(({ item, index }) => {
+        const text = String(item.trigger_text || item.todo_id || "todo candidate").trim();
+        const short = text.length > 72 ? `${text.slice(0, 72)}...` : text;
+        const active = state.selectedTodoCandidate === index ? " active" : "";
+        return `<button class="todo-item${active}" data-todo-index="${index}" type="button">${escapeHtml(short)}</button>`;
+      }).join("");
+      return `<div class="todo-group"><small>该消息触发了 TODO 候选：</small><div>${buttons}</div></div>`;
+    }
+    function renderTodoCandidatesPanel() {
+      const candidates = todoCandidates();
+      if (!candidates.length) {
+        return `<p class="hint">当前还没有触发 TODO 候选。</p>`;
+      }
+      if (state.selectedTodoCandidate === null || !candidates[state.selectedTodoCandidate]) {
+        state.selectedTodoCandidate = 0;
+      }
+      const selected = candidates[state.selectedTodoCandidate];
+      const selectedText = String(selected.trigger_text || selected.todo_id || "").trim();
+      const buttons = candidates.map((item, index) => {
+        const text = String(item.trigger_text || item.todo_id || "").trim();
+        const short = text.length > 72 ? `${text.slice(0, 72)}...` : text;
+        const active = state.selectedTodoCandidate === index ? " active" : "";
+        return `<button class="todo-item${active}" data-todo-index="${index}" type="button">${escapeHtml(short)}</button>`;
+      }).join("");
+      const cards = matchTodoCards(selected).map((card) => {
+        const task = String(card.task || "").trim();
+        const short = task.length > 500 ? `${task.slice(0, 500)}...` : task;
+        const score = typeof card.confidence === "number" ? ` 置信度: ${card.confidence}` : "";
+        return `<li><b>${escapeHtml(card.todo_id || "todo")}</b>${escapeHtml(score)}<br/>${escapeHtml(short)}</li>`;
+      }).join("");
+      return `<div class="todo-group"><small>TODO 候选（点击切换查看）：</small><div>${buttons}</div></div><div class="todo-group"><small>Dream 整理后的 todo 列表：</small><ul class="todo-list">${cards || "<li>暂无可展示的 todo 整理项。</li>"}</ul></div><div class="todo-group"><small>当前候选：</small><div>${escapeHtml(selectedText || "未选择")}</div></div>`;
+    }
     function renderMessages() {
       const messages = (state.data.messages || []).slice().reverse();
       $("messages").innerHTML = messages.length ? messages.map(item => `
         <div class="item">
-          <small>${item.created_at || ""} · ${item.speaker || ""} · ${item.uri || ""}</small>
+          <small>${item.created_at || ""} 路 ${item.speaker || ""} 路 ${item.uri || ""}</small>
           <p>${escapeHtml(item.text || "")}</p>
           ${(item.tags || []).map(tag => `<span class="pill">${escapeHtml(tag)}</span>`).join("")}
+          ${renderTodoCandidateButtonsFromMessage(item.uri || "")}
         </div>
-      `).join("") : `<p class="hint">还没有消息。</p>`;
+      `).join("") : `<p class="hint">未有消息。</p>`;
+      document.querySelectorAll(".todo-item").forEach((btn) => {
+        btn.onclick = () => {
+          const candidateIndex = Number(btn.dataset.todoIndex);
+          if (Number.isInteger(candidateIndex) && candidateIndex >= 0 && candidateIndex < todoCandidates().length) {
+            state.selectedTodoCandidate = candidateIndex;
+            state.active = "todo_candidates";
+            render();
+          }
+        };
+      });
     }
     function renderTabs() {
       $("tabs").innerHTML = tabs.map(([key, label]) => `<button class="tab ${state.active === key ? "active" : ""}" data-key="${key}">${label}</button>`).join("");
@@ -809,6 +939,10 @@ HTML = r"""<!doctype html>
       });
     }
     function renderJson() {
+      if (state.active === "todo_candidates") {
+        $("jsonView").innerHTML = renderTodoCandidatesPanel();
+        return;
+      }
       $("jsonView").textContent = JSON.stringify(state.data[state.active] || {}, null, 2);
     }
     function render() {
@@ -834,34 +968,34 @@ HTML = r"""<!doctype html>
     async function refresh() {
       state.data = await api("/api/state");
       render();
-      setStatus(`已刷新 ${new Date().toLocaleTimeString()}`);
+      setStatus(`宸插埛鏂?${new Date().toLocaleTimeString()}`);
     }
     async function sendMessage() {
       const payload = {speaker: $("speaker").value, tags: $("tags").value, text: $("message").value};
-      setStatus("正在写入消息");
+      setStatus("姝ｅ湪鍐欏叆娑堟伅");
       await api("/api/messages", {method: "POST", body: JSON.stringify(payload)});
       $("message").value = "";
       await refresh();
     }
     async function seed() {
-      setStatus("正在加入样例");
+      setStatus("姝ｅ湪鍔犲叆鏍蜂緥");
       await api("/api/seed", {method: "POST", body: JSON.stringify({count: 5})});
       await refresh();
     }
     async function importDataset() {
       const payload = {dataset: $("dataset").value, limit: Number($("datasetLimit").value || 5)};
-      setStatus(`正在导入 ${payload.dataset}`);
+      setStatus(`姝ｅ湪瀵煎叆 ${payload.dataset}`);
       const result = await api("/api/import_dataset", {method: "POST", body: JSON.stringify(payload)});
-      setStatus(`${payload.dataset} 导入完成：本次导入 ${result.imported || 0}, 跳过 ${result.skipped || 0}`);
+      setStatus(`${payload.dataset} 瀵煎叆瀹屾垚锛氭湰娆″鍏?${result.imported || 0}, 璺宠繃 ${result.skipped || 0}`);
       await refresh();
     }
     async function switchWorkspaceByPath() {
       const target = $("workspaceInput").value.trim();
       if (!target) {
-        setStatus("请输入目标空间路径");
+        setStatus("璇疯緭鍏ョ洰鏍囩┖闂磋矾寰?);
         return;
       }
-      setStatus(`正在切换到 ${target}`);
+      setStatus(`姝ｅ湪鍒囨崲鍒?${target}`);
       const result = await api("/api/switch_workspace", {method: "POST", body: JSON.stringify({workspace: target})});
       $("workspaceInput").value = result.workspace || target;
       await refresh();
@@ -869,15 +1003,15 @@ HTML = r"""<!doctype html>
     async function switchWorkspaceByPreset() {
       const target = $("workspacePreset").value;
       if (!target) {
-        setStatus("未检测到预设空间");
+        setStatus("鏈娴嬪埌棰勮绌洪棿");
         return;
       }
-      setStatus(`正在切换到 ${target}`);
+      setStatus(`姝ｅ湪鍒囨崲鍒?${target}`);
       await api("/api/switch_workspace", {method: "POST", body: JSON.stringify({workspace: target})});
       await refresh();
     }
     async function dream(mode) {
-      setStatus(`正在运行 ${mode} dream`);
+      setStatus(`姝ｅ湪杩愯 ${mode} dream`);
       const payload = {
         mode,
         limit_events: Number($("limitEvents").value || 0),
@@ -886,17 +1020,17 @@ HTML = r"""<!doctype html>
       await api("/api/dream", {method: "POST", body: JSON.stringify(payload)});
       await refresh();
     }
-    $("sendBtn").onclick = () => sendMessage().catch(err => setStatus(`写入失败：${err.message}`));
-    $("seedBtn").onclick = () => seed().catch(err => setStatus(`样例失败：${err.message}`));
-    $("refreshBtn").onclick = () => refresh().catch(err => setStatus(`刷新失败：${err.message}`));
-    $("importDatasetBtn").onclick = () => importDataset().catch(err => setStatus(`导入失败：${err.message}`));
-    $("switchWorkspaceBtn").onclick = () => switchWorkspaceByPath().catch(err => setStatus(`切换失败：${err.message}`));
-    $("switchPresetBtn").onclick = () => switchWorkspaceByPreset().catch(err => setStatus(`切换失败：${err.message}`));
-    $("dreamAll").onclick = () => dream("all").catch(err => setStatus(`Dream 失败：${err.message}`));
-    $("dreamMemory").onclick = () => dream("memory").catch(err => setStatus(`记忆整理失败：${err.message}`));
-    $("dreamSkills").onclick = () => dream("skills").catch(err => setStatus(`Skill 整理失败：${err.message}`));
-    $("dreamTodos").onclick = () => dream("todos").catch(err => setStatus(`Todo 发掘失败：${err.message}`));
-    refresh().catch(err => setStatus(`初始化失败：${err.message}`));
+    $("sendBtn").onclick = () => sendMessage().catch(err => setStatus(`鍐欏叆澶辫触锛?{err.message}`));
+    $("seedBtn").onclick = () => seed().catch(err => setStatus(`鏍蜂緥澶辫触锛?{err.message}`));
+    $("refreshBtn").onclick = () => refresh().catch(err => setStatus(`鍒锋柊澶辫触锛?{err.message}`));
+    $("importDatasetBtn").onclick = () => importDataset().catch(err => setStatus(`瀵煎叆澶辫触锛?{err.message}`));
+    $("switchWorkspaceBtn").onclick = () => switchWorkspaceByPath().catch(err => setStatus(`鍒囨崲澶辫触锛?{err.message}`));
+    $("switchPresetBtn").onclick = () => switchWorkspaceByPreset().catch(err => setStatus(`鍒囨崲澶辫触锛?{err.message}`));
+    $("dreamAll").onclick = () => dream("all").catch(err => setStatus(`Dream 澶辫触锛?{err.message}`));
+    $("dreamMemory").onclick = () => dream("memory").catch(err => setStatus(`璁板繂鏁寸悊澶辫触锛?{err.message}`));
+    $("dreamSkills").onclick = () => dream("skills").catch(err => setStatus(`Skill 鏁寸悊澶辫触锛?{err.message}`));
+    $("dreamTodos").onclick = () => dream("todos").catch(err => setStatus(`Todo 鍙戞帢澶辫触锛?{err.message}`));
+    refresh().catch(err => setStatus(`鍒濆鍖栧け璐ワ細${err.message}`));
   </script>
 </body>
 </html>
@@ -905,3 +1039,4 @@ HTML = r"""<!doctype html>
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
