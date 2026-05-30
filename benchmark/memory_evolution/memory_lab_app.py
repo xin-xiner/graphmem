@@ -7,8 +7,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import threading
 import sys
+import threading
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal, Mapping
@@ -84,6 +85,12 @@ class DatasetIn(BaseModel):
     limit: int = Field(default=5, ge=1, le=200)
 
 
+class QueryIn(BaseModel):
+    query: str = Field(min_length=1, max_length=4000)
+    top_k: int = Field(default=5, ge=1, le=50)
+    dataset_filter: str | None = Field(default=None, max_length=80)
+
+
 class WorkspaceIn(BaseModel):
     workspace: str = Field(default="", min_length=1, max_length=260)
 
@@ -118,6 +125,14 @@ class MemoryLab:
         if sort_key in {"uri", "uri_desc"}:
             return sorted(items, key=lambda item: item.get("uri", ""))
         return sorted(items, key=lambda item: float(item.get(sort_key, 0) or 0), reverse=True)
+
+    def _read_messages(self, *, limit: int = 0) -> list[dict[str, Any]]:
+        read_limit = limit if limit > 0 else 200000
+        return _read_jsonl(self.messages_path, read_limit)
+
+    @staticmethod
+    def _tokenize_text(value: str) -> set[str]:
+        return {token for token in re.findall(r"[\w\u4e00-\u9fff]+", value.lower()) if token}
 
     @staticmethod
     def _read_patterns(raw: Any) -> list[dict[str, Any]]:
@@ -359,6 +374,97 @@ class MemoryLab:
         )
         return {"message": message, "query_id": query_id, "todo_candidate": todo}
 
+    def query_memory(self, payload: QueryIn) -> dict[str, Any]:
+        query = self._normalize_text(payload.query)
+        top_k = max(1, payload.top_k)
+        dataset_filter = self._normalize_text(payload.dataset_filter or "")
+        messages = self._read_messages()
+        if not messages:
+            query_id = self.store.record_retrieval(
+                query=query,
+                contexts=[],
+                source="memory_lab_query",
+                prompt_included=True,
+                metadata={"top_k": top_k, "dataset_filter": dataset_filter, "results": 0},
+            )
+            return {"query_id": query_id, "query": query, "count": 0, "results": []}
+
+        query_tokens = self._tokenize_text(query)
+        scored: list[dict[str, Any]] = []
+        lowered_query = query.lower()
+        for row in messages:
+            if not isinstance(row, Mapping):
+                continue
+            uri = str(row.get("uri", "")).strip()
+            if not uri:
+                continue
+            text = self._normalize_text(row.get("text"))
+            if not text:
+                continue
+            speaker = self._normalize_text(row.get("speaker", ""))
+            tags = row.get("tags", [])
+            if dataset_filter:
+                dataset_lower = dataset_filter.lower()
+                tag_text = " ".join([str(item) for item in (tags if isinstance(tags, list) else [])]).lower()
+                if dataset_lower not in uri.lower() and dataset_lower not in tag_text.lower():
+                    continue
+            text_tokens = self._tokenize_text(text)
+            overlap = len(query_tokens & text_tokens)
+            has_substring = 1.0 if lowered_query and lowered_query in text.lower() else 0.0
+            score = float(overlap) + has_substring
+            if score <= 0:
+                continue
+            scored.append(
+                {
+                    "uri": uri,
+                    "speaker": speaker,
+                    "text": text,
+                    "created_at": self._normalize_text(row.get("created_at")),
+                    "tags": tags,
+                    "score": score,
+                    "hit_count": overlap,
+                    "has_substring": has_substring > 0,
+                }
+            )
+
+        scored.sort(key=lambda row: (float(row.get("score", 0.0)), row.get("created_at", "")), reverse=True)
+        top_rows = scored[:top_k]
+        contexts = [
+            {
+                "uri": row["uri"],
+                "context_type": "message",
+                "score": float(row["score"]),
+                "abstract": row["text"][:1000],
+            }
+            for row in top_rows
+        ]
+        query_id = self.store.record_retrieval(
+            query=query,
+            contexts=contexts,
+            source="memory_lab_query",
+            prompt_included=True,
+            metadata={"top_k": top_k, "dataset_filter": dataset_filter, "results": len(top_rows)},
+        )
+        return {
+            "query_id": query_id,
+            "query": query,
+            "count": len(scored),
+            "return_count": len(top_rows),
+            "results": [
+                {
+                    "uri": row["uri"],
+                    "speaker": row["speaker"],
+                    "score": row["score"],
+                    "hit_count": row["hit_count"],
+                    "has_substring": row["has_substring"],
+                    "created_at": row["created_at"],
+                    "text": row["text"],
+                    "tags": row["tags"],
+                }
+                for row in top_rows
+            ],
+        }
+
     def _import_locomo(self, limit: int, *, task_id: str | None = None) -> dict[str, Any]:
         source_path = _repo_root() / "benchmark" / "locomo" / "data" / "locomo10.json"
         if not source_path.exists():
@@ -380,46 +486,63 @@ class MemoryLab:
                 skipped += 1
                 continue
             sample_id = str(row.get("sample_id", row.get("id", "unknown")))
-            qa_rows = row.get("qa")
-            if not isinstance(qa_rows, list) or not qa_rows:
+            conversation = row.get("conversation")
+            if not isinstance(conversation, Mapping):
                 skipped += 1
                 continue
-            for qa_index, qa_row in enumerate(qa_rows, start=1):
-                if not isinstance(qa_row, Mapping):
+            for session_key in conversation.keys():
+                if not str(session_key).startswith("session_") or str(session_key).endswith("_date_time"):
                     continue
-                question = self._normalize_text(qa_row.get("question"))
-                if not question:
+                turns = conversation.get(session_key)
+                if not isinstance(turns, list) or not turns:
                     continue
-                answer = self._normalize_text(qa_row.get("answer"))
-                evidence = qa_row.get("evidence", [])
-                text = question
-                if answer:
-                    text = f"{text} | answer: {answer}"
-                if isinstance(evidence, list) and evidence:
-                    text = f"{text} | evidence refs: {evidence[:3]}"
-                created.append(
-                    self._append_memory_item(
-                        text=text,
-                        speaker="dataset-importer",
-                        tags=f"locomo,sample:{sample_id},qa:{qa_index}",
-                        source="memory_lab_dataset_locomo",
-                        uri_prefix=f"memory-lab://locomo/{_safe_name(sample_id)}",
-                        metadata={"dataset": "locomo", "sample_id": sample_id, "qa_index": qa_index},
+                for turn_index, turn in enumerate(turns, start=1):
+                    if not isinstance(turn, Mapping):
+                        continue
+                    text = self._normalize_text(turn.get("text"))
+                    if not text:
+                        continue
+                    speaker = self._normalize_text(turn.get("speaker") or "dataset-importer")
+                    dia_id = self._normalize_text(turn.get("dia_id"))
+                    normalized_session = str(session_key)
+                    turn_ref = dia_id or f"{normalized_session}:{turn_index}"
+                    tag_items = [
+                        "locomo",
+                        f"sample:{sample_id}",
+                        f"{normalized_session}:{turn_index}",
+                    ]
+                    if dia_id:
+                        tag_items.append(f"dia_id:{dia_id}")
+                    created.append(
+                        self._append_memory_item(
+                            text=text,
+                            speaker=speaker or "dataset-importer",
+                            tags=",".join(tag_items),
+                            source="memory_lab_dataset_locomo",
+                            uri_prefix=f"memory-lab://locomo/{_safe_name(sample_id)}/{normalized_session}",
+                            source_uri=f"memory-lab://locomo/{_safe_name(sample_id)}/{normalized_session}/{_safe_name(turn_ref)}",
+                            metadata={
+                                "dataset": "locomo",
+                                "sample_id": sample_id,
+                                "session": normalized_session,
+                                "turn": turn_index,
+                                "dia_id": dia_id,
+                            },
+                        )
                     )
-                )
-                imported += 1
-                if task_id:
-                    self._update_import_task(
-                        task_id,
-                        imported=imported,
-                        skipped=skipped,
-                        created_count=len(created),
-                        last_item=f"{sample_id}:qa:{qa_index}",
-                    )
+                    imported += 1
+                    if task_id:
+                        self._update_import_task(
+                            task_id,
+                            imported=imported,
+                            skipped=skipped,
+                            created_count=len(created),
+                            last_item=f"{sample_id}:{normalized_session}:{turn_index}",
+                        )
+                    if imported >= limit:
+                        break
                 if imported >= limit:
                     break
-            if imported >= limit:
-                break
         if task_id:
             self._update_import_task(task_id, status="running", imported=imported, skipped=skipped, created_count=len(created))
         return {
@@ -624,6 +747,10 @@ def create_app(workspace: Path | None = None) -> FastAPI:
     @app.get("/api/import_progress/{job_id}")
     def import_progress(job_id: str) -> dict[str, Any]:
         return lab.import_status(job_id)
+
+    @app.post("/api/query_memory")
+    def query_memory(payload: QueryIn) -> dict[str, Any]:
+        return lab.query_memory(payload)
 
     @app.post("/api/switch_workspace")
     def switch_workspace(payload: WorkspaceIn) -> dict[str, Any]:
@@ -1040,6 +1167,23 @@ HTML = r"""<!doctype html>
         </div>
       </section>
       <section>
+        <div class="section-head"><h2>Memory Query Test</h2></div>
+        <div class="body">
+          <label for="queryText">Test query</label>
+          <textarea id="queryText" placeholder="Example: What career options did Caroline discuss?"></textarea>
+          <div class="row">
+            <div><label for="topK">Top K</label><input id="topK" type="number" min="1" max="50" value="5"></div>
+            <div><label for="queryFilter">Dataset Filter</label><input id="queryFilter" placeholder="locomo / streambench / evomemory (optional)"></div>
+          </div>
+          <div class="controls">
+            <button id="queryMemoryBtn" title="Run a direct memory recall query">Run Memory Query</button>
+          </div>
+          <div class="detail-view muted" style="margin-top: 10px;">
+            <pre id="queryResult" class="mono">No query yet.</pre>
+          </div>
+        </div>
+      </section>
+      <section>
         <div class="section-head"><h2>Messages</h2></div>
         <div class="body"><div class="list" id="messages"></div></div>
       </section>
@@ -1083,6 +1227,7 @@ HTML = r"""<!doctype html>
       activeOverviewCard: "messages",
       overviewMode: "text",
       tabMode: "text",
+      queryResult: null,
       importJobId: null,
       importPolling: null
     };
@@ -1505,6 +1650,32 @@ count=${item.query_count || 0}, last=${item.last_query || ""}`)
       panel.textContent = toJson(dreamPayload(state.active));
     }
 
+    function renderQueryResult() {
+      const result = state.queryResult;
+      const panel = $("queryResult");
+      if (!panel) return;
+      if (!result) {
+        panel.textContent = "No query yet.";
+        return;
+      }
+      const items = Array.isArray(result.results) ? result.results : [];
+      const header = [
+        `query_id: ${result.query_id || ""}`,
+        `query: ${result.query || ""}`,
+        `matches: ${result.count || 0}, returned: ${result.return_count || 0}`,
+        ""
+      ];
+      if (!items.length) {
+        panel.textContent = `${header.join("\n")}No matched memory found.`;
+        return;
+      }
+      const body = items.map((item, index) => {
+        const tags = Array.isArray(item.tags) ? item.tags.join(", ") : "";
+        return `${index + 1}. score=${item.score || 0} | hit=${item.hit_count || 0} | speaker=${item.speaker || ""} | uri=${item.uri || ""} | time=${item.created_at || ""}\ntext: ${truncate(item.text || "", 280)}\n${tags ? `tags: ${tags}` : ""}`;
+      });
+      panel.textContent = `${header.join("\n")}${body.join("\n\n")}`;
+    }
+
     function renderTabModeSwitch() {
       document.querySelectorAll("#tabModeSwitch .segment").forEach((btn) => {
         btn.classList.toggle("active", btn.dataset.mode === state.tabMode);
@@ -1609,6 +1780,7 @@ count=${item.query_count || 0}, last=${item.last_query || ""}`)
     function render() {
       renderOverview();
       renderMessages();
+      renderQueryResult();
       renderTabs();
       renderTabModeSwitch();
       renderTabContent();
@@ -1639,6 +1811,22 @@ count=${item.query_count || 0}, last=${item.last_query || ""}`)
       await api("/api/messages", { method: "POST", body: JSON.stringify(payload) });
       $("message").value = "";
       await refresh();
+    }
+
+    async function runQueryMemory() {
+      const payload = {
+        query: $("queryText").value || "",
+        top_k: Number($("topK").value || 5),
+        dataset_filter: $("queryFilter").value || ""
+      };
+      if (!payload.query.trim()) {
+        throw new Error("query text is required");
+      }
+      setStatus("Running memory query");
+      const result = await api("/api/query_memory", { method: "POST", body: JSON.stringify(payload) });
+      state.queryResult = result;
+      renderQueryResult();
+      setStatus(`Query done: returned ${result.return_count || 0} entries`);
     }
 
     async function seed() {
@@ -1707,6 +1895,7 @@ count=${item.query_count || 0}, last=${item.last_query || ""}`)
     }
 
     $("sendBtn").onclick = () => sendMessage().catch(err => setStatus(`Send failed: ${err.message}`));
+    $("queryMemoryBtn").onclick = () => runQueryMemory().catch(err => setStatus(`Query failed: ${err.message}`));
     $("seedBtn").onclick = () => seed().catch(err => setStatus(`Seed failed: ${err.message}`));
     $("importDatasetBtn").onclick = () => importDataset().catch(err => {
       clearImportPolling();
