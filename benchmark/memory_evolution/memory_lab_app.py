@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import threading
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -96,6 +97,9 @@ class MemoryLab:
         self.workspace.mkdir(parents=True, exist_ok=True)
         self.store = MemoryEvolutionStore(self.workspace)
         self.messages_path = self.workspace / "messages.jsonl"
+        self._import_tasks: dict[str, dict[str, Any]] = {}
+        self._import_threads: dict[str, threading.Thread] = {}
+        self._import_lock = threading.Lock()
 
     @staticmethod
     def _as_sorted_records(value: Any, *, sort_key: str = "access_count") -> list[dict[str, Any]]:
@@ -132,6 +136,69 @@ class MemoryLab:
             for pattern, value in sorted(patterns.items(), key=lambda item: item[0])
             if isinstance(value, Mapping)
         ]
+
+    @staticmethod
+    def _normalize_text(value: Any) -> str:
+        if value is None:
+            return ""
+        return str(value).strip()
+
+    def _new_import_task(self, dataset: str, limit: int) -> tuple[str, dict[str, Any]]:
+        task_id = uuid4().hex
+        task: dict[str, Any] = {
+            "task_id": task_id,
+            "dataset": dataset,
+            "status": "running",
+            "limit": limit,
+            "total": 0,
+            "imported": 0,
+            "skipped": 0,
+            "created_count": 0,
+            "last_item": "",
+            "error": "",
+            "updated_at": _utc_now(),
+            "result": None,
+        }
+        with self._import_lock:
+            self._import_tasks[task_id] = task
+        return task_id, task
+
+    def _update_import_task(self, task_id: str, **updates: Any) -> None:
+        with self._import_lock:
+            task = self._import_tasks.get(task_id)
+            if not task:
+                return
+            task.update(updates)
+            task["updated_at"] = _utc_now()
+
+    def _finish_import_task(self, task_id: str, payload: Mapping[str, Any] | None = None) -> None:
+        with self._import_lock:
+            task = self._import_tasks.get(task_id)
+            if not task:
+                return
+            task["status"] = "done"
+            task["updated_at"] = _utc_now()
+            if payload is not None:
+                task["result"] = dict(payload)
+
+    def _fail_import_task(self, task_id: str, error: str) -> None:
+        with self._import_lock:
+            task = self._import_tasks.get(task_id)
+            if not task:
+                return
+            task["status"] = "failed"
+            task["error"] = str(error)
+            task["updated_at"] = _utc_now()
+
+    def _import_progress(self, task_id: str, *, last_item: str = "") -> dict[str, Any]:
+        with self._import_lock:
+            task = self._import_tasks.get(task_id)
+            if not task:
+                return {}
+            task["updated_at"] = _utc_now()
+            if last_item:
+                task["last_item"] = last_item
+            return dict(task)
 
     def state(self) -> dict[str, Any]:
         latest_report = _read_json(self.store.root / "dream" / "latest_report.json", {})
@@ -208,6 +275,37 @@ class MemoryLab:
             return self._import_streambench(payload.limit)
         return self._import_evomemory(payload.limit)
 
+    def import_dataset_async(self, payload: DatasetIn) -> dict[str, Any]:
+        task_id, task = self._new_import_task(payload.dataset, payload.limit)
+
+        def worker() -> None:
+            try:
+                if payload.dataset == "locomo":
+                    result = self._import_locomo(payload.limit, task_id=task_id)
+                elif payload.dataset == "streambench":
+                    result = self._import_streambench(payload.limit, task_id=task_id)
+                else:
+                    result = self._import_evomemory(payload.limit, task_id=task_id)
+                self._finish_import_task(task_id, payload=result)
+            except Exception as exc:
+                self._fail_import_task(task_id, str(exc))
+
+        thread = threading.Thread(target=worker, daemon=True)
+        thread.start()
+        self._import_threads[task_id] = thread
+        return {
+            "job_id": task_id,
+            "dataset": payload.dataset,
+            "status": task["status"],
+            "total": task["total"],
+        }
+
+    def import_status(self, task_id: str) -> dict[str, Any]:
+        status = self._import_progress(task_id)
+        if not status:
+            raise HTTPException(status_code=404, detail=f"import job not found: {task_id}")
+        return status
+
     def _append_memory_item(
         self,
         *,
@@ -261,7 +359,7 @@ class MemoryLab:
         )
         return {"message": message, "query_id": query_id, "todo_candidate": todo}
 
-    def _import_locomo(self, limit: int) -> dict[str, Any]:
+    def _import_locomo(self, limit: int, *, task_id: str | None = None) -> dict[str, Any]:
         source_path = _repo_root() / "benchmark" / "locomo" / "data" / "locomo10.json"
         if not source_path.exists():
             raise HTTPException(status_code=404, detail=f"locomo file missing: {source_path}")
@@ -275,7 +373,9 @@ class MemoryLab:
         created: list[dict[str, Any]] = []
         imported = 0
         skipped = 0
-        for row in rows[:limit]:
+        if task_id:
+            self._update_import_task(task_id, status="running", total=limit)
+        for row in rows:
             if not isinstance(row, Mapping):
                 skipped += 1
                 continue
@@ -287,10 +387,10 @@ class MemoryLab:
             for qa_index, qa_row in enumerate(qa_rows, start=1):
                 if not isinstance(qa_row, Mapping):
                     continue
-                question = str(qa_row.get("question", "") or "").strip()
+                question = self._normalize_text(qa_row.get("question"))
                 if not question:
                     continue
-                answer = str(qa_row.get("answer", "") or "").strip()
+                answer = self._normalize_text(qa_row.get("answer"))
                 evidence = qa_row.get("evidence", [])
                 text = question
                 if answer:
@@ -308,15 +408,29 @@ class MemoryLab:
                     )
                 )
                 imported += 1
+                if task_id:
+                    self._update_import_task(
+                        task_id,
+                        imported=imported,
+                        skipped=skipped,
+                        created_count=len(created),
+                        last_item=f"{sample_id}:qa:{qa_index}",
+                    )
+                if imported >= limit:
+                    break
+            if imported >= limit:
+                break
+        if task_id:
+            self._update_import_task(task_id, status="running", imported=imported, skipped=skipped, created_count=len(created))
         return {
             "dataset": "locomo",
             "requested": limit,
             "imported": imported,
             "skipped": skipped,
-            "created": created[:limit],
+            "created": created,
         }
 
-    def _import_streambench(self, limit: int) -> dict[str, Any]:
+    def _import_streambench(self, limit: int, *, task_id: str | None = None) -> dict[str, Any]:
         source_path = _repo_root() / "benchmark" / "streambench" / "data" / "hotpotqa_distract_test_sample.jsonl"
         if not source_path.exists():
             raise HTTPException(status_code=404, detail=f"streambench file missing: {source_path}")
@@ -324,10 +438,13 @@ class MemoryLab:
         created: list[dict[str, Any]] = []
         imported = 0
         skipped = 0
+        if task_id:
+            self._update_import_task(task_id, status="running", total=limit)
         for line in source_path.read_text(encoding="utf-8").splitlines():
             if imported >= limit:
                 break
             if not line.strip():
+                skipped += 1
                 continue
             try:
                 row = json.loads(line)
@@ -337,7 +454,7 @@ class MemoryLab:
             if not isinstance(row, Mapping):
                 skipped += 1
                 continue
-            question = str(row.get("question", "") or "").strip()
+            question = self._normalize_text(row.get("question"))
             if not question:
                 skipped += 1
                 continue
@@ -366,9 +483,19 @@ class MemoryLab:
                 )
             )
             imported += 1
+            if task_id:
+                self._update_import_task(
+                    task_id,
+                    imported=imported,
+                    skipped=skipped,
+                    created_count=len(created),
+                    last_item=sample_id,
+                )
+        if task_id:
+            self._update_import_task(task_id, status="running", imported=imported, skipped=skipped, created_count=len(created))
         return {"dataset": "streambench", "requested": limit, "imported": imported, "skipped": skipped, "created": created}
 
-    def _import_evomemory(self, limit: int) -> dict[str, Any]:
+    def _import_evomemory(self, limit: int, *, task_id: str | None = None) -> dict[str, Any]:
         source_dir = _repo_root() / "benchmark" / "evomemory" / "data"
         if not source_dir.exists():
             raise HTTPException(status_code=404, detail=f"evomemory dir missing: {source_dir}")
@@ -379,6 +506,8 @@ class MemoryLab:
         created: list[dict[str, Any]] = []
         imported = 0
         skipped = 0
+        if task_id:
+            self._update_import_task(task_id, status="running", total=limit)
         for data_path in data_files:
             if imported >= limit:
                 break
@@ -396,12 +525,12 @@ class MemoryLab:
                 if not isinstance(row, Mapping):
                     skipped += 1
                     continue
-                question = str(row.get("question", "") or row.get("goal", "") or "").strip()
+                question = self._normalize_text(row.get("question", "") or row.get("goal", ""))
                 if not question:
                     skipped += 1
                     continue
-                answer = str(row.get("answer", "") or "").strip()
-                category = str(row.get("category", "") or row.get("type", "") or "").strip()
+                answer = self._normalize_text(row.get("answer"))
+                category = self._normalize_text(row.get("category", "") or row.get("type", ""))
                 text = question
                 if answer:
                     text = f"{text} | label: {answer}"
@@ -418,6 +547,16 @@ class MemoryLab:
                     )
                 )
                 imported += 1
+                if task_id:
+                    self._update_import_task(
+                        task_id,
+                        imported=imported,
+                        skipped=skipped,
+                        created_count=len(created),
+                        last_item=f"{data_path.name}:{index}",
+                    )
+        if task_id:
+            self._update_import_task(task_id, status="running", imported=imported, skipped=skipped, created_count=len(created))
         return {"dataset": "evomemory", "requested": limit, "imported": imported, "skipped": skipped, "created": created}
 
     def run_dream(self, payload: DreamIn) -> dict[str, Any]:
@@ -480,7 +619,11 @@ def create_app(workspace: Path | None = None) -> FastAPI:
 
     @app.post("/api/import_dataset")
     def import_dataset(payload: DatasetIn) -> dict[str, Any]:
-        return lab.import_dataset(payload)
+        return lab.import_dataset_async(payload)
+
+    @app.get("/api/import_progress/{job_id}")
+    def import_progress(job_id: str) -> dict[str, Any]:
+        return lab.import_status(job_id)
 
     @app.post("/api/switch_workspace")
     def switch_workspace(payload: WorkspaceIn) -> dict[str, Any]:
@@ -738,6 +881,30 @@ HTML = r"""<!doctype html>
       color: var(--muted);
     }
     .hint { color: var(--muted); font-size: 12px; line-height: 1.5; }
+    .import-progress {
+      margin-top: 8px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: #fbfcfd;
+      padding: 8px 10px;
+      display: none;
+    }
+    .import-progress .progress-track {
+      margin: 6px 0 2px;
+    }
+    .import-progress progress {
+      width: 100%;
+      height: 12px;
+      display: block;
+    }
+    .import-progress .progress-text {
+      color: var(--ink);
+      font-size: 12px;
+      line-height: 1.4;
+      margin-top: 4px;
+      overflow-wrap: anywhere;
+    }
+    .import-progress.visible { display: block; }
     .path { overflow-wrap: anywhere; color: var(--muted); }
     .pill {
       display: inline-flex;
@@ -833,6 +1000,12 @@ HTML = r"""<!doctype html>
           <div class="controls">
             <button id="importDatasetBtn" title="Import sample examples from selected dataset">Import dataset examples</button>
           </div>
+          <div class="import-progress" id="importProgressPanel">
+            <div class="progress-track">
+              <progress id="importProgress" value="0" max="1"></progress>
+            </div>
+            <p class="progress-text" id="importProgressText">Ready</p>
+          </div>
           <p class="hint">Defaults: LoCoMo locomo10.json, StreamBench hotpotqa_distract_test_sample.jsonl, Evo-Memory data/*.json</p>
         </div>
       </section>
@@ -909,7 +1082,9 @@ HTML = r"""<!doctype html>
       active: "latest_dream",
       activeOverviewCard: "messages",
       overviewMode: "text",
-      tabMode: "text"
+      tabMode: "text",
+      importJobId: null,
+      importPolling: null
     };
     const overviewCards = [
       ["messages", "Messages"],
@@ -959,6 +1134,69 @@ HTML = r"""<!doctype html>
 
     function toJson(value) {
       return JSON.stringify(value, null, 2);
+    }
+
+    function formatImportLabel(progress) {
+      if (!progress) {
+        return "Import not started";
+      }
+      const dataset = progress.dataset || "dataset";
+      const status = (progress.status || "unknown");
+      const imported = Number(progress.imported || 0);
+      const total = Number(progress.total || 0);
+      const skipped = Number(progress.skipped || 0);
+      const createdCount = Number(progress.created_count || 0);
+      const last = String(progress.last_item || "").trim();
+      const totalLabel = total > 0 ? `${imported}/${total}` : `${imported}`;
+      const suffix = last ? ` | last: ${last}` : "";
+      return `${dataset} import (${status}) ${totalLabel} imported, skipped=${skipped}, created=${createdCount}${suffix}`;
+    }
+
+    function renderImportProgress(progress) {
+      const panel = $("importProgressPanel");
+      const bar = $("importProgress");
+      const text = $("importProgressText");
+      if (!progress) {
+        panel.classList.remove("visible");
+        bar.value = 0;
+        text.textContent = "";
+        return;
+      }
+      panel.classList.add("visible");
+      const imported = Number(progress.imported || 0);
+      const total = Number(progress.total || 0);
+      bar.max = total > 0 ? total : 1;
+      bar.value = Math.min(Math.max(imported, 0), bar.max);
+      text.textContent = formatImportLabel(progress);
+      if (progress.status === "failed" && progress.error) {
+        text.textContent = `${text.textContent} | error: ${progress.error}`;
+      }
+    }
+
+    function clearImportPolling() {
+      if (state.importPolling) {
+        clearInterval(state.importPolling);
+      }
+      state.importPolling = null;
+    }
+
+    async function pollImportProgress(jobId) {
+      if (!jobId) return;
+      const progress = await api(`/api/import_progress/${jobId}`);
+      renderImportProgress(progress);
+      if (progress.status === "running") {
+        return;
+      }
+      clearImportPolling();
+      state.importJobId = null;
+      $("importDatasetBtn").disabled = false;
+      if (progress.status === "failed") {
+        setStatus(`Import failed: ${progress.error || "unknown error"}`);
+      } else if (progress.status === "done") {
+        const result = progress.result || {};
+        setStatus(`Import ${result.dataset || ""} done: imported=${result.imported || 0}, skipped=${result.skipped || 0}`);
+        await refresh();
+      }
     }
 
     function overviewPayload(key) {
@@ -1411,10 +1649,27 @@ count=${item.query_count || 0}, last=${item.last_query || ""}`)
 
     async function importDataset() {
       const payload = { dataset: $("dataset").value, limit: Number($("datasetLimit").value || 5) };
+      clearImportPolling();
+      state.importJobId = null;
+      renderImportProgress(null);
       setStatus(`Importing ${payload.dataset}`);
       const result = await api("/api/import_dataset", { method: "POST", body: JSON.stringify(payload) });
-      setStatus(`Import ${payload.dataset}: imported=${result.imported || 0}`);
-      await refresh();
+      if (!result.job_id) {
+        throw new Error("no job id returned");
+      }
+      state.importJobId = result.job_id;
+      $("importDatasetBtn").disabled = true;
+      await pollImportProgress(result.job_id);
+      if (!state.importJobId) {
+        return;
+      }
+      state.importPolling = setInterval(() => {
+        pollImportProgress(result.job_id).catch((error) => {
+          clearImportPolling();
+          setStatus(`Import polling failed: ${error.message}`);
+        });
+      }, 700);
+      setStatus(`Import started: ${result.dataset} (${result.job_id})`);
     }
 
     async function switchWorkspaceByPath() {
@@ -1453,7 +1708,11 @@ count=${item.query_count || 0}, last=${item.last_query || ""}`)
 
     $("sendBtn").onclick = () => sendMessage().catch(err => setStatus(`Send failed: ${err.message}`));
     $("seedBtn").onclick = () => seed().catch(err => setStatus(`Seed failed: ${err.message}`));
-    $("importDatasetBtn").onclick = () => importDataset().catch(err => setStatus(`Import failed: ${err.message}`));
+    $("importDatasetBtn").onclick = () => importDataset().catch(err => {
+      clearImportPolling();
+      $("importDatasetBtn").disabled = false;
+      setStatus(`Import failed: ${err.message}`);
+    });
     $("switchWorkspaceBtn").onclick = () => switchWorkspaceByPath().catch(err => setStatus(`Switch failed: ${err.message}`));
     $("switchPresetBtn").onclick = () => switchWorkspaceByPreset().catch(err => setStatus(`Switch failed: ${err.message}`));
     $("dreamAll").onclick = () => dream("all").catch(err => setStatus(`Dream failed: ${err.message}`));
