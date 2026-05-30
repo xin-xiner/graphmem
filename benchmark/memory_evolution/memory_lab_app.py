@@ -481,7 +481,13 @@ class MemoryLab:
         skipped = 0
         if task_id:
             self._update_import_task(task_id, status="running", total=limit)
+        if limit <= 0:
+            if task_id:
+                self._update_import_task(task_id, status="running", imported=0, skipped=0, created_count=0)
+            return {"dataset": "locomo", "requested": limit, "imported": 0, "skipped": 0, "created": []}
         for row in rows:
+            if imported >= limit:
+                break
             if not isinstance(row, Mapping):
                 skipped += 1
                 continue
@@ -750,6 +756,10 @@ def create_app(workspace: Path | None = None) -> FastAPI:
 
     @app.post("/api/query_memory")
     def query_memory(payload: QueryIn) -> dict[str, Any]:
+        return lab.query_memory(payload)
+
+    @app.post("/api/ask_memory")
+    def ask_memory(payload: QueryIn) -> dict[str, Any]:
         return lab.query_memory(payload)
 
     @app.post("/api/switch_workspace")
@@ -1167,16 +1177,16 @@ HTML = r"""<!doctype html>
         </div>
       </section>
       <section>
-        <div class="section-head"><h2>Memory Query Test</h2></div>
+        <div class="section-head"><h2>Ask Memory</h2></div>
         <div class="body">
-          <label for="queryText">Test query</label>
-          <textarea id="queryText" placeholder="Example: What career options did Caroline discuss?"></textarea>
+          <label for="queryText">Issue a memory query</label>
+          <textarea id="queryText" placeholder="Example: What did Alice and Bob discuss about billing migration?"></textarea>
           <div class="row">
             <div><label for="topK">Top K</label><input id="topK" type="number" min="1" max="50" value="5"></div>
             <div><label for="queryFilter">Dataset Filter</label><input id="queryFilter" placeholder="locomo / streambench / evomemory (optional)"></div>
           </div>
           <div class="controls">
-            <button id="queryMemoryBtn" title="Run a direct memory recall query">Run Memory Query</button>
+            <button id="queryMemoryBtn" title="Run a direct memory recall query">Ask Memory</button>
           </div>
           <div class="detail-view muted" style="margin-top: 10px;">
             <pre id="queryResult" class="mono">No query yet.</pre>
@@ -1823,7 +1833,7 @@ count=${item.query_count || 0}, last=${item.last_query || ""}`)
         throw new Error("query text is required");
       }
       setStatus("Running memory query");
-      const result = await api("/api/query_memory", { method: "POST", body: JSON.stringify(payload) });
+      const result = await api("/api/ask_memory", { method: "POST", body: JSON.stringify(payload) });
       state.queryResult = result;
       renderQueryResult();
       setStatus(`Query done: returned ${result.return_count || 0} entries`);

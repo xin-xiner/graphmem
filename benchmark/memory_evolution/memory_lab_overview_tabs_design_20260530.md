@@ -1,38 +1,38 @@
-# Memory Lab Overview & Dream Tabs Design
+# Memory Lab (Overview + Dream Tabs) Design
 
-## 本次改动目标
-- LoCoMo 导入只使用 `conversation` 的原始对话内容，不再写入 `qa`。
-- 在 Dream 下方增加“记忆测试入口”，支持输入查询并返回匹配记忆。
+## Current behavior status
+- LoCoMo import should only read `conversation` turns from `benchmark/locomo/data/locomo10.json`.
+- LoCoMo `question` fields are **not** used for memory ingestion.
+- Memory query is a dedicated test API entry where user issues a manual question and inspects retrieved memories.
 
-## 设计约束
-- 保持当前服务结构不变，优先复用 `memory_lab_app.py` 的现有工作流。
-- 导入与查询接口都保持独立，失败时返回可定位错误。
-- 查询入口仅做本地检索，不调用 LLM，作为最小成本 smoke 测试通道。
+## Data import
+- `POST /api/import_dataset`
+  - `dataset=locomo`: import each session turn text from `conversation` as individual memory units.
+  - `dataset=streambench`: import sampled examples from streambench sample file.
+  - `dataset=evomemory`: import sampled examples from local evomemory json files.
 
-## 数据流程（本次）
-1. `POST /api/import_dataset`（`dataset=locomo`）  
-   - 从 `benchmark/locomo/data/locomo10.json` 读取样本。
-   - 仅提取 `conversation` 下每个 `session_*` 列表里的 `text` 条目。
-   - 每条对话记录通过 `_append_memory_item` 落盘到 `messages.jsonl`，并写入检索日志。
-2. `POST /api/query_memory`  
-   - 输入 `{query, top_k}`，在本地 `messages.jsonl` 上做词项重叠检索。
-   - 返回 `query_id`、按得分排序结果、命中元信息，便于人工验证记忆是否能命中原始对话。
-   - 所有测试查询写入 `record_retrieval`，用于 `access_log` 追踪。
+## Memory query APIs
+- `POST /api/query_memory`
+  - Input: `query`, optional `top_k`, optional `dataset_filter`.
+- `POST /api/ask_memory`
+  - Alias endpoint, same payload and output behavior as `query_memory`.
+- Response:
+  - `query_id`, `query`, `count`, `return_count`, `results` (sorted by score).
+  - Each result includes `uri`, `speaker`, `score`, `hit_count`, `has_substring`, `created_at`, `text`, `tags`.
+- Side effect:
+  - A retrieval event is written by `MemoryEvolutionStore.record_retrieval`.
 
-## API 与 UI 变更
-- 新增 `QueryIn` 结构体，字段：
-  - `query: str`
-  - `top_k: int = 8`
-  - `dataset_filter: str | None = None`（预留扩展）
-- 新增按钮区块（Dream 区块下方）：
-  - Query 输入框
-  - Top-k 输入框（默认 5）
-- 前端展示：
-  - 查询文本
-  - query_id
-  - 每条命中结果（uri、speaker、score、text 预览）
-  - 通过 `access_log` 可回看检索事件
+## UI placement
+- Keep existing Dream controls.
+- Add an explicit user query section **directly under Dream Controls**:
+  - Test query textarea
+  - Top-K
+  - Dataset filter
+  - `Run Memory Query` button
+  - result panel for latest query output
+- This section is used for testing retrieval only; dataset QA fields are not used here.
 
-## 验证点
-- LoCoMo 导入样本时导入条目必须对应原始对话行数，而非 QA 数量。
-- 查询“我昨天去看了什么书？”等问题能返回相关 speaker 文本（至少一条非空命中）。
+## Verification
+- Confirm LoCoMo import count is controlled by `limit`.
+- Verify query returns only memories from imported raw turns.
+- Verify repeated questions can be run repeatedly without affecting ingested corpus.
