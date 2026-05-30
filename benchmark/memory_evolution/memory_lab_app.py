@@ -97,6 +97,42 @@ class MemoryLab:
         self.store = MemoryEvolutionStore(self.workspace)
         self.messages_path = self.workspace / "messages.jsonl"
 
+    @staticmethod
+    def _as_sorted_records(value: Any, *, sort_key: str = "access_count") -> list[dict[str, Any]]:
+        if not isinstance(value, Mapping):
+            return []
+        items = []
+        for key, row in value.items():
+            if not isinstance(row, Mapping):
+                continue
+            item = dict(row)
+            if "uri" not in item:
+                item["uri"] = str(key)
+            items.append(item)
+        if not items:
+            return []
+        if sort_key in {"uri", "uri_desc"}:
+            return sorted(items, key=lambda item: item.get("uri", ""))
+        return sorted(items, key=lambda item: float(item.get(sort_key, 0) or 0), reverse=True)
+
+    @staticmethod
+    def _read_patterns(raw: Any) -> list[dict[str, Any]]:
+        if not isinstance(raw, Mapping):
+            return []
+        patterns = raw.get("patterns", raw.get("query_patterns", {})) if isinstance(raw.get("patterns", None), Mapping) else raw
+        if not isinstance(patterns, Mapping):
+            return []
+        return [
+            {
+                "pattern": str(pattern),
+                "query_count": int(value.get("query_count", 0) or 0),
+                "last_query": str(value.get("last_query", "") or ""),
+                "source_counts": value.get("source_counts", {}),
+            }
+            for pattern, value in sorted(patterns.items(), key=lambda item: item[0])
+            if isinstance(value, Mapping)
+        ]
+
     def state(self) -> dict[str, Any]:
         latest_report = _read_json(self.store.root / "dream" / "latest_report.json", {})
         preset_root = self.workspace.parent
@@ -106,6 +142,8 @@ class MemoryLab:
             preset_root / "memory_lab_workspace_streambench",
             preset_root / "memory_lab_workspace_evomemory",
         ]
+        memory_stats = _read_json(self.store.stats_path, {"memories": {}})
+        query_patterns = self._read_patterns(_read_json(self.store.query_stats_path, {}))
         return {
             "workspace": str(self.workspace),
             "messages": _read_jsonl(self.messages_path),
@@ -115,6 +153,15 @@ class MemoryLab:
             "skill_traces": _read_json(self.store.skill_trace_path, {}),
             "todo_candidates": _read_jsonl(self.store.root / "dream" / "todo_candidates.jsonl"),
             "latest_dream": latest_report,
+            "memory_stats_entries": self._as_sorted_records(memory_stats.get("memories", memory_stats)),
+            "query_pattern_records": query_patterns,
+            "raw_inputs": {
+                "messages": _read_jsonl(self.messages_path),
+                "todo_candidates": _read_jsonl(self.store.root / "dream" / "todo_candidates.jsonl"),
+                "access_log": _read_jsonl(self.store.access_log_path),
+                "memory_stats": self._as_sorted_records(memory_stats.get("memories", memory_stats)),
+                "query_patterns": query_patterns,
+            },
             "dream_files": self._dream_files(),
             "workspace_presets": sorted({str(path.resolve()) for path in presets}),
         }
@@ -579,6 +626,20 @@ HTML = r"""<!doctype html>
       padding: 10px;
       background: #fbfcfd;
     }
+    .metric button.metric-btn {
+      all: unset;
+      cursor: pointer;
+      display: block;
+      width: 100%;
+    }
+    .metric-btn.active-overview {
+      border-color: #8ed1ff;
+      background: #eef7fa;
+    }
+    .metric:hover,
+    .metric button.metric-btn:hover {
+      border-color: #bcdde7;
+    }
     .metric b { display: block; font-size: 20px; margin-bottom: 4px; }
     .metric span { color: var(--muted); font-size: 12px; }
     .tabs {
@@ -600,6 +661,35 @@ HTML = r"""<!doctype html>
       color: var(--accent-strong);
       border-color: #bcdde7;
     }
+    .section-tools {
+      display: flex;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 8px;
+      align-items: center;
+    }
+    .segmented {
+      display: inline-flex;
+      background: #f2f6fa;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    .segment {
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      padding: 6px 10px;
+      font-size: 12px;
+      min-height: 28px;
+      border-right: 1px solid var(--line);
+    }
+    .segment:last-child { border-right: none; }
+    .segment.active {
+      color: var(--accent-strong);
+      background: #fff;
+      font-weight: 700;
+    }
     .list {
       display: grid;
       gap: 8px;
@@ -615,6 +705,7 @@ HTML = r"""<!doctype html>
     .item small { color: var(--muted); display: block; margin-bottom: 4px; overflow-wrap: anywhere; }
     .item p { margin: 0; line-height: 1.45; overflow-wrap: anywhere; }
     pre {
+      white-space: pre-wrap;
       margin: 0;
       max-height: 520px;
       overflow: auto;
@@ -630,6 +721,7 @@ HTML = r"""<!doctype html>
       margin: 0;
       max-height: 520px;
       overflow: auto;
+      white-space: pre-wrap;
       border-radius: 8px;
       border: 1px solid var(--line);
       background: #fff;
@@ -637,6 +729,9 @@ HTML = r"""<!doctype html>
       padding: 10px;
       line-height: 1.45;
       font-size: 13px;
+    }
+    .detail-view.muted {
+      color: var(--muted);
     }
     .hint { color: var(--muted); font-size: 12px; line-height: 1.5; }
     .path { overflow-wrap: anywhere; color: var(--muted); }
@@ -776,32 +871,73 @@ HTML = r"""<!doctype html>
       <section>
         <div class="section-head"><h2>Workspace Overview</h2></div>
         <div class="body">
-          <div class="metrics" id="metrics"></div>
+          <div class="metrics" id="overviewMetrics"></div>
           <p class="path" id="workspace"></p>
+          <div class="detail-view" style="margin-top: 10px;">
+            <div class="section-tools">
+              <div class="segmented" id="overviewModeSwitch">
+                <button class="segment active" data-mode="text" type="button">Text</button>
+                <button class="segment" data-mode="json" type="button">Raw JSON</button>
+              </div>
+            </div>
+            <pre id="overviewContent" class="mono"></pre>
+          </div>
         </div>
       </section>
       <section>
         <div class="tabs" id="tabs"></div>
         <div class="body">
+          <div class="section-tools">
+            <div class="segmented" id="tabModeSwitch">
+              <button class="segment active" data-mode="text" type="button">Summary</button>
+              <button class="segment" data-mode="json" type="button">Raw JSON</button>
+            </div>
+          </div>
           <div id="jsonView" class="detail-view"></div>
         </div>
       </section>
     </div>
   </main>
   <script>
-    const state = { data: {}, active: "latest_dream", selectedTodoCandidate: null };
+    const state = {
+      data: {},
+      active: "latest_dream",
+      activeOverviewCard: "messages",
+      overviewMode: "text",
+      tabMode: "text"
+    };
+    const overviewCards = [
+      ["messages", "Messages"],
+      ["todo_candidates", "TODO Candidates（原始）"],
+      ["access_log", "Access Events"],
+      ["memory_stats", "Memories"],
+      ["query_patterns", "Query Patterns"]
+    ];
     const tabs = [
       ["latest_dream", "Dream Report"],
-       ["memory_stats", "Memory Stats"],
-      ["todo_candidates", "TODO Candidates"],
-      ["skill_traces", "Skill Trace"],
-      ["access_log", "Access Log"],
-      ["query_stats", "Query Stats"],
-      ["dream_files", "File Paths"]
+      ["dream_changes", "Memory Changes"],
+      ["experience_cards", "Experience Cards"],
+      ["skill_candidates", "Skill Candidates"],
+      ["todo_cards", "Dream TODOs"],
+      ["risk_cards", "Risk Cards"],
+      ["clusters", "Clusters"]
     ];
-    const $ = id => document.getElementById(id);
+    const $ = (id) => document.getElementById(id);
+    const safe = (value) => String(value ?? "");
+    function setStatus(text) {
+      $("status").textContent = text;
+    }
 
-    function setStatus(text) { $("status").textContent = text; }
+    function escapeHtml(text) {
+      return safe(text).replace(/[&<>"']/g, ch => (
+        { "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[ch]
+      ));
+    }
+
+    function escapeHtmlAttr(value) {
+      return safe(value).replace(/"/g, "&quot;");
+    }
+
     function asCount(value) {
       if (Array.isArray(value)) return value.length;
       if (!value || typeof value !== "object") return 0;
@@ -810,20 +946,49 @@ HTML = r"""<!doctype html>
       if (value.skills) return Object.keys(value.skills).length;
       return Object.keys(value).length;
     }
-    function renderMetrics() {
+
+    function truncate(text, maxLen) {
+      const s = safe(text);
+      return s.length > maxLen ? `${s.slice(0, maxLen)}...` : s;
+    }
+
+    function toJson(value) {
+      return JSON.stringify(value, null, 2);
+    }
+
+    function overviewPayload(key) {
+      const raw = state.data.raw_inputs || {};
+      if (key === "messages") return raw.messages || [];
+      if (key === "todo_candidates") return raw.todo_candidates || [];
+      if (key === "access_log") return raw.access_log || [];
+      if (key === "memory_stats") return raw.memory_stats || [];
+      if (key === "query_patterns") return raw.query_patterns || [];
+      return [];
+    }
+
+    function dreamPayload(key) {
+      const dream = state.data.latest_dream || {};
+      const proposals = dream.proposals || {};
+      if (key === "latest_dream") return dream;
+      if (key === "dream_changes") return {
+        memory_cleaning: proposals.memory_cleaning || [],
+        memory_consolidation: proposals.memory_consolidation || []
+      };
+      if (key === "experience_cards") return proposals.experience_cards || [];
+      if (key === "skill_candidates") return proposals.skill_proposals || [];
+      if (key === "todo_cards") return proposals.todo_cards || [];
+      if (key === "risk_cards") return proposals.risk_cards || [];
+      if (key === "clusters") return dream.clusters || [];
+      return {};
+    }
+
+    function asOverviewCount(key, value, summary) {
+      if (key === "memory_stats") return asCount(value || {});
+      return asCount(value);
+    }
+
+    function renderWorkspaceInfo() {
       const d = state.data;
-      const summary = (d.latest_dream && d.latest_dream.summary) || {};
-      const rows = [
-        ["Messages", (d.messages || []).length],
-        ["Memories", asCount(d.memory_stats)],
-        ["TODO Candidates", (d.todo_candidates || []).length + (summary.todo_cards || 0)],
-        ["Skill Candidates", summary.skill_proposals || 0],
-        ["Memory Consolidated", (summary.memory_cleaning || 0) + (summary.memory_consolidation || 0)],
-        ["Experience Cards", summary.experience_cards || 0],
-        ["Risk Cards", summary.risk_cards || 0],
-        ["Access Events", (d.access_log || []).length]
-      ];
-      $("metrics").innerHTML = rows.map(([label, value]) => `<div class="metric"><b>${value}</b><span>${label}</span></div>`).join("");
       $("workspace").textContent = d.workspace ? `Workspace: ${d.workspace}` : "";
       const presets = d.workspace_presets || [];
       const presetDom = $("workspacePreset");
@@ -838,12 +1003,297 @@ HTML = r"""<!doctype html>
         $("workspaceInput").value = d.workspace;
       }
     }
+
+    function buildOverviewPayloadCount(key) {
+      const raw = state.data.raw_inputs || {};
+      const payload = overviewPayload(key);
+      if (key === "memory_stats") {
+        return asCount(raw.memory_stats || {});
+      }
+      return asCount(payload);
+    }
+
+    function renderOverviewMetrics() {
+      if (!state.activeOverviewCard || !overviewPayload(state.activeOverviewCard).length && state.activeOverviewCard !== "memory_stats") {
+        state.activeOverviewCard = "messages";
+      }
+      const rows = overviewCards.map(([key, label]) => ({
+        key,
+        label,
+        value: buildOverviewPayloadCount(key)
+      }));
+      $("overviewMetrics").innerHTML = rows.map(row => `
+        <button class="metric metric-btn${state.activeOverviewCard === row.key ? " active-overview" : ""}" type="button" data-overview="${row.key}">
+          <b>${row.value}</b><span>${escapeHtml(row.label)}</span>
+        </button>
+      `).join("");
+      document.querySelectorAll("#overviewMetrics .metric-btn").forEach(btn => {
+        btn.onclick = () => {
+          state.activeOverviewCard = btn.dataset.overview || "messages";
+          renderOverviewContent();
+        };
+      });
+    }
+
+    function renderOverviewTextPayload(key, payload) {
+      if (key === "messages") {
+        if (!payload.length) return "当前无原始消息。";
+        return payload.map((item, idx) => {
+          const header = `${idx + 1}. ${item.created_at || ""} | ${item.speaker || ""} | ${item.uri || ""}`;
+          const tags = Array.isArray(item.tags) ? item.tags.join(", ") : "";
+          return `${header}
+文本：${truncate(item.text || "", 280)}
+标签：${tags}`;
+        }).join("\n\n");
+      }
+      if (key === "todo_candidates") {
+        if (!payload.length) return "当前无待办候选记录。";
+        return payload.map((item, idx) => `${idx + 1}. ${truncate(item.trigger_text || item.task || item.todo_id || "", 260)} | source=${item.source || ""} | confidence=${item.confidence ?? ""}`).join("\n");
+      }
+      if (key === "access_log") {
+        if (!payload.length) return "当前无访问事件记录。";
+        return payload.map((item, idx) => `${idx + 1}. [${item.event || ""}] ${item.timestamp || ""} | uri=${item.uri || ""} | query=${truncate(item.query || "", 180)}`).join("\n");
+      }
+      if (key === "memory_stats") {
+        if (!payload.length) return "当前无记忆统计。";
+        return payload.map((item, idx) => {
+          const uri = item.uri || "";
+          const score = `access=${item.access_count || 0}, utility=${item.utility_q || 0}, neg=${item.negative_feedback || 0}`;
+          return `${idx + 1}. ${uri}
+摘要：${truncate(item.abstract || "", 240)}
+指标：${score}`;
+        }).join("\n\n");
+      }
+      if (key === "query_patterns") {
+        if (!payload.length) return "当前无查询模式统计。";
+        return payload.map((item, idx) => `${idx + 1}. ${item.pattern}
+count=${item.query_count || 0}, last=${item.last_query || ""}`)
+          .join("\n");
+      }
+      return "Unknown category.";
+    }
+
+    function renderOverviewContent() {
+      const key = state.activeOverviewCard || overviewCards[0][0];
+      const payload = overviewPayload(key);
+      if (state.overviewMode === "json") {
+        $("overviewContent").textContent = toJson(payload);
+        return;
+      }
+      $("overviewContent").textContent = renderOverviewTextPayload(key, payload);
+    }
+
+    function renderOverviewModeSwitch() {
+      const active = state.overviewMode;
+      const buttons = document.querySelectorAll("#overviewModeSwitch .segment");
+      buttons.forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.mode === active);
+        btn.onclick = () => {
+          state.overviewMode = btn.dataset.mode || "text";
+          renderOverviewContent();
+          renderOverviewModeSwitch();
+        };
+      });
+    }
+
+    function formatDreamSummary(dream) {
+      if (!dream || !Object.keys(dream).length) return "当前无 Dream 结果。";
+      const proposals = dream.proposals || {};
+      const clusters = Array.isArray(dream.clusters) ? dream.clusters : [];
+      const queryPatterns = clusters.filter(c => c.cluster_type === "query_pattern");
+      const experience = clusters.filter(c => c.cluster_type === "experience_route");
+      const taskCount = clusters.filter(c => c.cluster_type === "task_intent" || c.cluster_type === "question_type").length;
+      const lines = [
+        `Run ID: ${dream.run_id || ""}`,
+        `Time: ${dream.timestamp || ""}`,
+        `Input count: events=${dream.input_counts?.events || 0}, memories=${dream.input_counts?.memories || 0}, patterns=${dream.input_counts?.query_patterns || 0}, skill_traces=${dream.input_counts?.skill_traces || 0}, clusters=${dream.input_counts?.clusters || 0}`,
+        `聚类命中: 共 ${clusters.length} 个，查询式聚类 ${queryPatterns.length} 个，任务/问题聚类 ${taskCount} 个`,
+        `提取项: memory_cleaning=${(proposals.memory_cleaning || []).length}, memory_consolidation=${(proposals.memory_consolidation || []).length}, experience_cards=${(proposals.experience_cards || []).length}, skill_proposals=${(proposals.skill_proposals || []).length}, todo_cards=${(proposals.todo_cards || []).length}, risk_cards=${(proposals.risk_cards || []).length}`,
+        "",
+        "重点结论:",
+        `- 本次Dream围绕 ${Math.max(0, clusters.length)} 个聚类进行梳理，建议优先关注 query/pattern 与 task 维度。`,
+        `- 识别到 ${queryPatterns.length} 个重复查询模式，形成 experience 与 risk 线索。`,
+        `- 新增整合候选：${(proposals.memory_consolidation || []).length} 条（可用于生成摘要记忆）`,
+        `- 新增风险候选：${(proposals.risk_cards || []).length} 条（建议人工复核后归档）`
+      ];
+      return lines.join("\n");
+    }
+
+    function formatChangeRows(rows) {
+      if (!rows.length) return "当前无可应用变更提案。";
+      return rows.map((item, idx) => {
+        const uri = item.uri || item.proposal_id || "";
+        const action = item.action || "";
+        const reasons = Array.isArray(item.reasons) ? item.reasons.join(", ") : "";
+        const summary = item.summary_seed || item.why_now || item.title || "";
+        return `${idx + 1}. ${uri}
+动作: ${action}
+说明: ${truncate(summary, 220)}${reasons ? `
+原因: ${reasons}` : ""}`;
+      }).join("\n\n");
+    }
+
+    function renderDreamChanges() {
+      const dream = state.data.latest_dream || {};
+      const proposals = dream.proposals || {};
+      const cleaning = proposals.memory_cleaning || [];
+      const consolidation = proposals.memory_consolidation || [];
+      const rows = [
+        `整合候选：${consolidation.length}`,
+        `降低权重候选：${cleaning.filter((x) => String(x.action || "").includes("downweight")).length}`,
+        `删除/抑制候选：${cleaning.filter((x) => String((x.reasons || []).join(",")).includes("already_suppressed") || String((x.reasons || []).join(",")).includes("duplicate_abstract")).length}`
+      ].join("\n");
+      return `${rows}\n\n---\n\n整合明细:\n${formatChangeRows(consolidation)}\n\n---\n\n低权重明细:\n${formatChangeRows(cleaning)}`;
+    }
+
+    function renderExperienceCards() {
+      const cards = ((state.data.latest_dream || {}).proposals || {}).experience_cards || [];
+      if (!cards.length) return "当前无 Experience 提取结果。";
+      return cards.map((card, index) => {
+        const evidence = Array.isArray(card.evidence?.support_examples)
+          ? card.evidence.support_examples.join("；")
+          : JSON.stringify(card.evidence || {}).replace(/^{|}$/g, "");
+        return `${index + 1}. ${card.experience_id || card.scope || "exp"}
+触发条件: ${truncate(card.trigger || "", 180)}
+策略: ${Array.isArray(card.strategy) ? card.strategy.join(" | ") : ""}
+有效性: ${card.confidence || 0}
+证据: ${truncate(evidence, 240)}`;
+      }).join("\n\n");
+    }
+
+    function renderSkillCandidates() {
+      const cards = ((state.data.latest_dream || {}).proposals || {}).skill_proposals || [];
+      if (!cards.length) return "当前无 Skill Candidate。";
+      return cards.map((card, index) => {
+        const steps = Array.isArray(card.recommended_steps) ? card.recommended_steps.slice(0, 6).join(" -> ") : "";
+        return `${index + 1}. ${card.skill_name || card.proposal_id || "skill"}
+行为: ${card.action || ""}
+调用: ${card.call_count || 0}, 成功: ${card.success_count || 0}, 失败: ${card.failure_count || 0}
+成功率: ${card.success_rate || 0}
+置信度: ${card.confidence || 0}
+建议步骤: ${truncate(steps, 180)}`;
+      }).join("\n\n");
+    }
+
+    function renderTodoCardsText() {
+      const cards = ((state.data.latest_dream || {}).proposals || {}).todo_cards || [];
+      if (!cards.length) return "当前无 Dream TODO 结果。";
+      return cards.map((card, index) => {
+        const sources = Array.isArray(card.evidence_uris) ? card.evidence_uris.slice(0, 4).join("、") : "";
+        return `${index + 1}. ${card.todo_id || "todo"}
+任务: ${truncate(card.task || "", 260)}
+状态: ${card.status || ""}
+置信度: ${card.confidence || 0}
+证据URI: ${truncate(sources, 200)}
+是否待复核: ${(card.offline_review && card.offline_review.needs_user_or_artifact_confirmation) ? "是" : "否"}`;
+      }).join("\n\n");
+    }
+
+    function renderRiskCards() {
+      const cards = ((state.data.latest_dream || {}).proposals || {}).risk_cards || [];
+      if (!cards.length) return "当前无风险卡片。";
+      return cards.map((card, index) => {
+        return `${index + 1}. ${card.risk_id || "risk"}
+标题: ${truncate(card.title || "", 180)}
+严重性: ${card.severity || "medium"}
+关联: ${card.linked_uri || card.source_uri || ""}
+建议: ${truncate(card.recommended_action || "", 220)}
+依据: ${truncate(card.why_now || "", 240)}
+置信度: ${card.confidence || 0}`;
+      }).join("\n\n");
+    }
+
+    function renderClusterSummary() {
+      const clusters = (state.data.latest_dream || {}).clusters || [];
+      if (!clusters.length) return "当前无簇信息。";
+      const byType = {};
+      for (const c of clusters) {
+        const type = c.cluster_type || "unknown";
+        byType[type] = (byType[type] || 0) + 1;
+      }
+      const header = `当前共 ${clusters.length} 个簇。按类型: ${Object.entries(byType).map(([k, v]) => `${k}=${v}`).join("，")}`;
+      const lines = clusters.slice(0, 20).map((cluster, index) => `${index + 1}. ${cluster.cluster_id || ""} | ${cluster.cluster_type || ""} | seed=${truncate(cluster.seed || "", 120)}`);
+      return `${header}\n${lines.join("\n")}`;
+    }
+
+    function renderOverview() {
+      renderOverviewModeSwitch();
+      renderOverviewMetrics();
+      renderOverviewContent();
+      renderWorkspaceInfo();
+    }
+
+    function renderTabContent() {
+      const panel = $("jsonView");
+      if (!panel) return;
+      if (state.tabMode === "json") {
+        const data = dreamPayload(state.active);
+        panel.textContent = toJson(data);
+        return;
+      }
+      if (state.active === "latest_dream") {
+        panel.textContent = formatDreamSummary(state.data.latest_dream || {});
+        return;
+      }
+      if (state.active === "dream_changes") {
+        panel.textContent = renderDreamChanges();
+        return;
+      }
+      if (state.active === "experience_cards") {
+        panel.textContent = renderExperienceCards();
+        return;
+      }
+      if (state.active === "skill_candidates") {
+        panel.textContent = renderSkillCandidates();
+        return;
+      }
+      if (state.active === "todo_cards") {
+        panel.textContent = renderTodoCardsText();
+        return;
+      }
+      if (state.active === "risk_cards") {
+        panel.textContent = renderRiskCards();
+        return;
+      }
+      if (state.active === "clusters") {
+        panel.textContent = renderClusterSummary();
+        return;
+      }
+      panel.textContent = toJson(dreamPayload(state.active));
+    }
+
+    function renderTabModeSwitch() {
+      document.querySelectorAll("#tabModeSwitch .segment").forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.mode === state.tabMode);
+        btn.onclick = () => {
+          state.tabMode = btn.dataset.mode || "text";
+          renderTabContent();
+          renderTabModeSwitch();
+        };
+      });
+    }
+
+    function renderTabs() {
+      $("tabs").innerHTML = tabs.map(([key, label]) => `
+        <button class="tab ${state.active === key ? "active" : ""}" data-key="${key}" type="button">${escapeHtml(label)}</button>
+      `).join("");
+      document.querySelectorAll(".tab").forEach((btn) => {
+        btn.onclick = () => {
+          state.active = btn.dataset.key || "latest_dream";
+          renderTabContent();
+          renderTabs();
+        };
+      });
+    }
+
     function todoCandidates() {
       return Array.isArray(state.data.todo_candidates) ? state.data.todo_candidates : [];
     }
+
     function todoCards() {
       return ((state.data.latest_dream || {}).proposals || {}).todo_cards || [];
     }
+
     function indexTodoCandidatesByMessage() {
       const map = new Map();
       todoCandidates().forEach((item, index) => {
@@ -855,6 +1305,7 @@ HTML = r"""<!doctype html>
       });
       return map;
     }
+
     function matchTodoCards(candidate) {
       const cards = todoCards();
       if (!candidate) return cards;
@@ -874,47 +1325,25 @@ HTML = r"""<!doctype html>
       });
       return filtered.length ? filtered : cards;
     }
-        function renderTodoCandidateButtonsFromMessage(itemUri) {
+
+    function renderTodoCandidateButtonsFromMessage(itemUri) {
       const grouped = indexTodoCandidatesByMessage();
       const candidates = grouped.get(itemUri) || [];
       if (!candidates.length) return "";
       const buttons = candidates.map(({ item, index }) => {
         const text = String(item.trigger_text || item.todo_id || "todo candidate").trim();
-        const short = text.length > 72 ? `${text.slice(0, 72)}...` : text;
+        const short = truncate(text, 72);
         const active = state.selectedTodoCandidate === index ? " active" : "";
         return `<button class="todo-item${active}" data-todo-index="${index}" type="button">${escapeHtml(short)}</button>`;
       }).join("");
-       return `<div class="todo-group"><small>This message triggered TODO candidates:</small><div>${buttons}</div></div>`;
+      return `<div class="todo-group"><small>This message triggered TODO candidates:</small><div>${buttons}</div></div>`;
     }
-    function renderTodoCandidatesPanel() {
-      const candidates = todoCandidates();
-      if (!candidates.length) {
-        return `<p class="hint">No TODO candidates triggered yet.</p>`;
-      }
-      if (state.selectedTodoCandidate === null || !candidates[state.selectedTodoCandidate]) {
-        state.selectedTodoCandidate = 0;
-      }
-      const selected = candidates[state.selectedTodoCandidate];
-      const selectedText = String(selected.trigger_text || selected.todo_id || "").trim();
-      const buttons = candidates.map((item, index) => {
-        const text = String(item.trigger_text || item.todo_id || "").trim();
-        const short = text.length > 72 ? `${text.slice(0, 72)}...` : text;
-        const active = state.selectedTodoCandidate === index ? " active" : "";
-        return `<button class="todo-item${active}" data-todo-index="${index}" type="button">${escapeHtml(short)}</button>`;
-      }).join("");
-      const cards = matchTodoCards(selected).map((card) => {
-        const task = String(card.task || "").trim();
-        const short = task.length > 500 ? `${task.slice(0, 500)}...` : task;
-        const score = typeof card.confidence === "number" ? ` Confidence: ${card.confidence}` : "";
-        return `<li><b>${escapeHtml(card.todo_id || "todo")}</b>${escapeHtml(score)}<br/>${escapeHtml(short)}</li>`;
-      }).join("");
-      return `<div class="todo-group"><small>TODO candidates (click to switch):</small><div>${buttons}</div></div><div class="todo-group"><small>Dream synthesized TODO list:</small><ul class="todo-list">${cards || "<li>No TODO synthesis items.</li>"}</ul></div><div class="todo-group"><small>Current selected:</small><div>${escapeHtml(selectedText || "Not selected")}</div></div>`;
-    }
+
     function renderMessages() {
       const messages = (state.data.messages || []).slice().reverse();
-      $("messages").innerHTML = messages.length ? messages.map(item => `
+      $("messages").innerHTML = messages.length ? messages.map((item) => `
         <div class="item">
-           <small>${item.created_at || ""} | ${item.speaker || ""} | ${item.uri || ""}</small>
+          <small>${item.created_at || ""} | ${item.speaker || ""} | ${item.uri || ""}</small>
           <p>${escapeHtml(item.text || "")}</p>
           ${(item.tags || []).map(tag => `<span class="pill">${escapeHtml(tag)}</span>`).join("")}
           ${renderTodoCandidateButtonsFromMessage(item.uri || "")}
@@ -925,70 +1354,64 @@ HTML = r"""<!doctype html>
           const candidateIndex = Number(btn.dataset.todoIndex);
           if (Number.isInteger(candidateIndex) && candidateIndex >= 0 && candidateIndex < todoCandidates().length) {
             state.selectedTodoCandidate = candidateIndex;
-            state.active = "todo_candidates";
-            render();
+            $("jsonView").textContent = matchTodoCards(todoCandidates()[candidateIndex]).map((card) => card.task || card.todo_id).join("\n");
+            state.active = "todo_cards";
+            renderTabs();
+            renderTabContent();
           }
         };
       });
     }
-    function renderTabs() {
-      $("tabs").innerHTML = tabs.map(([key, label]) => `<button class="tab ${state.active === key ? "active" : ""}" data-key="${key}">${label}</button>`).join("");
-      document.querySelectorAll(".tab").forEach(btn => btn.onclick = () => {
-        state.active = btn.dataset.key;
-        render();
-      });
-    }
-    function renderJson() {
-      if (state.active === "todo_candidates") {
-        $("jsonView").innerHTML = renderTodoCandidatesPanel();
-        return;
-      }
-      $("jsonView").textContent = JSON.stringify(state.data[state.active] || {}, null, 2);
-    }
+
     function render() {
-      renderMetrics();
+      renderOverview();
       renderMessages();
       renderTabs();
-      renderJson();
+      renderTabModeSwitch();
+      renderTabContent();
     }
-    function escapeHtml(text) {
-      return text.replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
-    }
-    function escapeHtmlAttr(value) {
-      return String(value).replace(/"/g, "&quot;");
-    }
+
     async function api(path, options = {}) {
       const response = await fetch(path, {
-        headers: {"Content-Type": "application/json"},
+        headers: { "Content-Type": "application/json" },
         ...options
       });
       if (!response.ok) throw new Error(await response.text());
       return response.json();
     }
+
     async function refresh() {
       state.data = await api("/api/state");
       render();
       setStatus(`Refreshed ${new Date().toLocaleTimeString()}`);
     }
+
     async function sendMessage() {
-      const payload = {speaker: $("speaker").value, tags: $("tags").value, text: $("message").value};
+      const payload = {
+        speaker: $("speaker").value,
+        tags: $("tags").value,
+        text: $("message").value
+      };
       setStatus("Sending message");
-      await api("/api/messages", {method: "POST", body: JSON.stringify(payload)});
+      await api("/api/messages", { method: "POST", body: JSON.stringify(payload) });
       $("message").value = "";
       await refresh();
     }
+
     async function seed() {
       setStatus("Seeding sample data");
-      await api("/api/seed", {method: "POST", body: JSON.stringify({count: 5})});
+      await api("/api/seed", { method: "POST", body: JSON.stringify({ count: 5 }) });
       await refresh();
     }
+
     async function importDataset() {
-      const payload = {dataset: $("dataset").value, limit: Number($("datasetLimit").value || 5)};
+      const payload = { dataset: $("dataset").value, limit: Number($("datasetLimit").value || 5) };
       setStatus(`Importing ${payload.dataset}`);
-      const result = await api("/api/import_dataset", {method: "POST", body: JSON.stringify(payload)});
-      setStatus(`Importing ${payload.dataset}`);
+      const result = await api("/api/import_dataset", { method: "POST", body: JSON.stringify(payload) });
+      setStatus(`Import ${payload.dataset}: imported=${result.imported || 0}`);
       await refresh();
     }
+
     async function switchWorkspaceByPath() {
       const target = $("workspaceInput").value.trim();
       if (!target) {
@@ -996,10 +1419,11 @@ HTML = r"""<!doctype html>
         return;
       }
       setStatus(`Switching workspace: ${target}`);
-      const result = await api("/api/switch_workspace", {method: "POST", body: JSON.stringify({workspace: target})});
+      const result = await api("/api/switch_workspace", { method: "POST", body: JSON.stringify({ workspace: target }) });
       $("workspaceInput").value = result.workspace || target;
       await refresh();
     }
+
     async function switchWorkspaceByPreset() {
       const target = $("workspacePreset").value;
       if (!target) {
@@ -1007,9 +1431,10 @@ HTML = r"""<!doctype html>
         return;
       }
       setStatus(`Switching workspace to preset: ${target}`);
-      await api("/api/switch_workspace", {method: "POST", body: JSON.stringify({workspace: target})});
+      await api("/api/switch_workspace", { method: "POST", body: JSON.stringify({ workspace: target }) });
       await refresh();
     }
+
     async function dream(mode) {
       setStatus(`Running ${mode} dream`);
       const payload = {
@@ -1017,12 +1442,12 @@ HTML = r"""<!doctype html>
         limit_events: Number($("limitEvents").value || 0),
         max_clusters: Number($("maxClusters").value || 20)
       };
-      await api("/api/dream", {method: "POST", body: JSON.stringify(payload)});
+      await api("/api/dream", { method: "POST", body: JSON.stringify(payload) });
       await refresh();
     }
+
     $("sendBtn").onclick = () => sendMessage().catch(err => setStatus(`Send failed: ${err.message}`));
     $("seedBtn").onclick = () => seed().catch(err => setStatus(`Seed failed: ${err.message}`));
-    refresh().catch(err => setStatus(`Initialize failed: ${err.message}`));
     $("importDatasetBtn").onclick = () => importDataset().catch(err => setStatus(`Import failed: ${err.message}`));
     $("switchWorkspaceBtn").onclick = () => switchWorkspaceByPath().catch(err => setStatus(`Switch failed: ${err.message}`));
     $("switchPresetBtn").onclick = () => switchWorkspaceByPreset().catch(err => setStatus(`Switch failed: ${err.message}`));
