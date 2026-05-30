@@ -10,7 +10,7 @@ import os
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Literal, Mapping
 from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException
@@ -28,7 +28,7 @@ def _utc_now() -> str:
 
 def _safe_name(value: str) -> str:
     kept = "".join(ch if ch.isalnum() or ch in "._-" else "-" for ch in value.strip())
-    return kept.strip("-")[:80] or "message"
+    return kept.strip("-")[:80] or "item"
 
 
 def _read_json(path: Path, default: Any) -> Any:
@@ -78,6 +78,15 @@ class SeedIn(BaseModel):
     count: int = Field(default=1, ge=1, le=20)
 
 
+class DatasetIn(BaseModel):
+    dataset: Literal["locomo", "streambench", "evomemory"] = "locomo"
+    limit: int = Field(default=5, ge=1, le=200)
+
+
+class WorkspaceIn(BaseModel):
+    workspace: str = Field(default="", min_length=1, max_length=260)
+
+
 class MemoryLab:
     def __init__(self, workspace: Path):
         sys.path.insert(0, str(_repo_root()))
@@ -90,6 +99,13 @@ class MemoryLab:
 
     def state(self) -> dict[str, Any]:
         latest_report = _read_json(self.store.root / "dream" / "latest_report.json", {})
+        preset_root = self.workspace.parent
+        presets = [
+            preset_root / "memory_lab_workspace",
+            preset_root / "memory_lab_workspace_locomo",
+            preset_root / "memory_lab_workspace_streambench",
+            preset_root / "memory_lab_workspace_evomemory",
+        ]
         return {
             "workspace": str(self.workspace),
             "messages": _read_jsonl(self.messages_path),
@@ -100,60 +116,262 @@ class MemoryLab:
             "todo_candidates": _read_jsonl(self.store.root / "dream" / "todo_candidates.jsonl"),
             "latest_dream": latest_report,
             "dream_files": self._dream_files(),
+            "workspace_presets": sorted({str(path.resolve()) for path in presets}),
         }
 
     def add_message(self, payload: MessageIn) -> dict[str, Any]:
-        text = payload.text.strip()
-        if not text:
-            raise HTTPException(status_code=400, detail="message text is required")
+        return self._append_memory_item(
+            text=payload.text,
+            speaker=payload.speaker,
+            tags=payload.tags,
+            source="memory_lab_message",
+            uri_prefix="memory-lab://message",
+        )
 
+    def seed_examples(self, count: int) -> dict[str, Any]:
+        samples = [
+            MessageIn(
+                text="Alice and Bob are working on the billing migration. Need to verify the retry policy tomorrow.",
+                tags="project,billing",
+            ),
+            MessageIn(
+                text="The last retrieval picked an old distractor memory. Mark this as a failure case for relationship QA.",
+                tags="failure,retrieval",
+            ),
+            MessageIn(
+                text="When a user asks about people relationships, first find co-mentioned names, then verify evidence before answering.",
+                tags="skill,relationship",
+            ),
+            MessageIn(
+                text="The API key rotation is due next week and could block deployment if nobody checks the staging secret.",
+                tags="risk,todo",
+            ),
+            MessageIn(
+                text="For repeated StreamBench-style questions, avoid trusting the first context when supporting facts point elsewhere.",
+                tags="experience,streambench",
+            ),
+        ]
+        created = [self.add_message(samples[index % len(samples)]) for index in range(count)]
+        return {"created": created}
+
+    def import_dataset(self, payload: DatasetIn) -> dict[str, Any]:
+        if payload.dataset == "locomo":
+            return self._import_locomo(payload.limit)
+        if payload.dataset == "streambench":
+            return self._import_streambench(payload.limit)
+        return self._import_evomemory(payload.limit)
+
+    def _append_memory_item(
+        self,
+        *,
+        text: str,
+        speaker: str = "user",
+        tags: str = "",
+        source: str = "memory_lab_message",
+        uri_prefix: str = "memory-lab://message",
+        source_uri: str = "",
+        metadata: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
         from openviking.retrieve.memory_dream import capture_todo_candidate
 
+        normalized = text.strip()
+        if not normalized:
+            return {"message": None, "query_id": "", "todo_candidate": None}
+
         message_id = f"msg-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{uuid4().hex[:8]}"
-        uri = f"memory-lab://message/{_safe_name(message_id)}"
-        tags = [item.strip() for item in payload.tags.split(",") if item.strip()]
+        uri = source_uri.strip() or f"{uri_prefix}/{_safe_name(message_id)}"
+        speaker = speaker.strip() or "user"
+        tag_list = [item.strip() for item in tags.split(",") if item.strip()]
         message = {
             "id": message_id,
             "uri": uri,
             "created_at": _utc_now(),
-            "speaker": payload.speaker.strip() or "user",
-            "text": text,
-            "tags": tags,
+            "speaker": speaker,
+            "text": normalized[:8000],
+            "tags": tag_list,
         }
         _write_jsonl(self.messages_path, message)
         query_id = self.store.record_retrieval(
-            query=text,
+            query=normalized,
             contexts=[
                 {
                     "uri": uri,
                     "context_type": "message",
                     "score": 1.0,
-                    "abstract": text[:1000],
+                    "abstract": normalized[:1000],
                 }
             ],
-            source="memory_lab_message",
+            source=source,
             prompt_included=True,
-            metadata={"message_id": message_id, "tags": tags},
+            metadata={"message_id": message_id, "tags": tag_list, **dict(metadata or {})},
         )
         todo = capture_todo_candidate(
             self.workspace,
-            source_text=text,
+            source_text=normalized,
             source_uri=uri,
-            source="memory_lab_message",
-            metadata={"message_id": message_id, "speaker": message["speaker"], "tags": tags},
+            source=source,
+            metadata={"message_id": message_id, "speaker": speaker, "tags": tag_list, **dict(metadata or {})},
         )
         return {"message": message, "query_id": query_id, "todo_candidate": todo}
 
-    def seed_examples(self, count: int) -> dict[str, Any]:
-        samples = [
-            MessageIn(text="Alice and Bob are working on the billing migration. Need to verify the retry policy tomorrow.", tags="project,billing"),
-            MessageIn(text="The last retrieval picked an old distractor memory. Mark this as a failure case for relationship QA.", tags="failure,retrieval"),
-            MessageIn(text="When a user asks about people relationships, first find co-mentioned names, then verify evidence before answering.", tags="skill,relationship"),
-            MessageIn(text="The API key rotation is due next week and could block deployment if nobody checks the staging secret.", tags="risk,todo"),
-            MessageIn(text="For repeated StreamBench-style questions, avoid trusting the first context when supporting facts point elsewhere.", tags="experience,streambench"),
-        ]
-        created = [self.add_message(samples[index % len(samples)]) for index in range(count)]
-        return {"created": created}
+    def _import_locomo(self, limit: int) -> dict[str, Any]:
+        source_path = _repo_root() / "benchmark" / "locomo" / "data" / "locomo10.json"
+        if not source_path.exists():
+            raise HTTPException(status_code=404, detail=f"locomo file missing: {source_path}")
+        try:
+            rows = json.loads(source_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            raise HTTPException(status_code=500, detail=f"failed to parse locomo json: {exc}") from exc
+        if not isinstance(rows, list):
+            raise HTTPException(status_code=400, detail="invalid locomo format")
+
+        created: list[dict[str, Any]] = []
+        imported = 0
+        skipped = 0
+        for row in rows[:limit]:
+            if not isinstance(row, Mapping):
+                skipped += 1
+                continue
+            sample_id = str(row.get("sample_id", row.get("id", "unknown")))
+            qa_rows = row.get("qa")
+            if not isinstance(qa_rows, list) or not qa_rows:
+                skipped += 1
+                continue
+            for qa_index, qa_row in enumerate(qa_rows, start=1):
+                if not isinstance(qa_row, Mapping):
+                    continue
+                question = str(qa_row.get("question", "") or "").strip()
+                if not question:
+                    continue
+                answer = str(qa_row.get("answer", "") or "").strip()
+                evidence = qa_row.get("evidence", [])
+                text = question
+                if answer:
+                    text = f"{text} | answer: {answer}"
+                if isinstance(evidence, list) and evidence:
+                    text = f"{text} | evidence refs: {evidence[:3]}"
+                created.append(
+                    self._append_memory_item(
+                        text=text,
+                        speaker="dataset-importer",
+                        tags=f"locomo,sample:{sample_id},qa:{qa_index}",
+                        source="memory_lab_dataset_locomo",
+                        uri_prefix=f"memory-lab://locomo/{_safe_name(sample_id)}",
+                        metadata={"dataset": "locomo", "sample_id": sample_id, "qa_index": qa_index},
+                    )
+                )
+                imported += 1
+        return {
+            "dataset": "locomo",
+            "requested": limit,
+            "imported": imported,
+            "skipped": skipped,
+            "created": created[:limit],
+        }
+
+    def _import_streambench(self, limit: int) -> dict[str, Any]:
+        source_path = _repo_root() / "benchmark" / "streambench" / "data" / "hotpotqa_distract_test_sample.jsonl"
+        if not source_path.exists():
+            raise HTTPException(status_code=404, detail=f"streambench file missing: {source_path}")
+
+        created: list[dict[str, Any]] = []
+        imported = 0
+        skipped = 0
+        for line in source_path.read_text(encoding="utf-8").splitlines():
+            if imported >= limit:
+                break
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                skipped += 1
+                continue
+            if not isinstance(row, Mapping):
+                skipped += 1
+                continue
+            question = str(row.get("question", "") or "").strip()
+            if not question:
+                skipped += 1
+                continue
+            sample_id = str(row.get("id", "sample"))
+            context = row.get("context", {})
+            title = ""
+            if isinstance(context, Mapping):
+                titles = context.get("title", [])
+                if isinstance(titles, list) and titles:
+                    first = str(titles[0]) if titles else ""
+                    title = first
+            text = question
+            if title:
+                text = f"{text} | title: {title}"
+            context_type = row.get("type", "")
+            if context_type:
+                text = f"{text} | type: {context_type}"
+            created.append(
+                self._append_memory_item(
+                    text=text,
+                    speaker="dataset-importer",
+                    tags=f"streambench,id:{_safe_name(sample_id)}",
+                    source="memory_lab_dataset_streambench",
+                    uri_prefix=f"memory-lab://streambench/{_safe_name(sample_id)}",
+                    metadata={"dataset": "streambench", "sample_id": sample_id},
+                )
+            )
+            imported += 1
+        return {"dataset": "streambench", "requested": limit, "imported": imported, "skipped": skipped, "created": created}
+
+    def _import_evomemory(self, limit: int) -> dict[str, Any]:
+        source_dir = _repo_root() / "benchmark" / "evomemory" / "data"
+        if not source_dir.exists():
+            raise HTTPException(status_code=404, detail=f"evomemory dir missing: {source_dir}")
+        data_files = sorted(source_dir.glob("*.json"))
+        if not data_files:
+            raise HTTPException(status_code=404, detail=f"evomemory json missing under {source_dir}")
+
+        created: list[dict[str, Any]] = []
+        imported = 0
+        skipped = 0
+        for data_path in data_files:
+            if imported >= limit:
+                break
+            try:
+                rows = json.loads(data_path.read_text(encoding="utf-8"))
+            except json.JSONDecodeError:
+                skipped += 1
+                continue
+            if not isinstance(rows, list):
+                skipped += 1
+                continue
+            for index, row in enumerate(rows, start=1):
+                if imported >= limit:
+                    break
+                if not isinstance(row, Mapping):
+                    skipped += 1
+                    continue
+                question = str(row.get("question", "") or row.get("goal", "") or "").strip()
+                if not question:
+                    skipped += 1
+                    continue
+                answer = str(row.get("answer", "") or "").strip()
+                category = str(row.get("category", "") or row.get("type", "") or "").strip()
+                text = question
+                if answer:
+                    text = f"{text} | label: {answer}"
+                if category:
+                    text = f"{text} | category: {category}"
+                created.append(
+                    self._append_memory_item(
+                        text=text,
+                        speaker="dataset-importer",
+                        tags=f"evomemory,{data_path.stem},idx:{index}",
+                        source="memory_lab_dataset_evomemory",
+                        uri_prefix=f"memory-lab://evomemory/{_safe_name(data_path.stem)}/{index}",
+                        metadata={"dataset": "evomemory", "file": data_path.name, "row": index},
+                    )
+                )
+                imported += 1
+        return {"dataset": "evomemory", "requested": limit, "imported": imported, "skipped": skipped, "created": created}
 
     def run_dream(self, payload: DreamIn) -> dict[str, Any]:
         from openviking.retrieve.memory_dream import DreamConfig, DreamEngine
@@ -212,6 +430,19 @@ def create_app(workspace: Path | None = None) -> FastAPI:
     @app.post("/api/seed")
     def seed(payload: SeedIn) -> dict[str, Any]:
         return lab.seed_examples(payload.count)
+
+    @app.post("/api/import_dataset")
+    def import_dataset(payload: DatasetIn) -> dict[str, Any]:
+        return lab.import_dataset(payload)
+
+    @app.post("/api/switch_workspace")
+    def switch_workspace(payload: WorkspaceIn) -> dict[str, Any]:
+        nonlocal lab
+        target = Path(payload.workspace).expanduser()
+        if not target.is_absolute():
+            target = _repo_root() / target
+        lab = MemoryLab(target.resolve())
+        return lab.state()
 
     @app.post("/api/dream")
     def dream(payload: DreamIn) -> dict[str, Any]:
@@ -291,13 +522,7 @@ HTML = r"""<!doctype html>
       padding: 16px;
       min-height: calc(100vh - 64px);
     }
-    section {
-      background: var(--panel);
-      border: 1px solid var(--line);
-      border-radius: 8px;
-      box-shadow: var(--shadow);
-      min-width: 0;
-    }
+    section { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: var(--shadow); min-width: 0; }
     .left, .right { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
     .section-head {
       padding: 12px 14px;
@@ -446,6 +671,40 @@ HTML = r"""<!doctype html>
         </div>
       </section>
       <section>
+        <div class="section-head"><h2>导入数据集样例</h2></div>
+        <div class="body">
+          <div class="row">
+            <div>
+              <label for="dataset">数据集</label>
+              <select id="dataset">
+                <option value="locomo">LoCoMo</option>
+                <option value="streambench">StreamBench</option>
+                <option value="evomemory">Evo-Memory</option>
+              </select>
+            </div>
+            <div><label for="datasetLimit">逐条导入数</label><input id="datasetLimit" type="number" min="1" max="200" value="5"></div>
+          </div>
+          <div class="controls">
+            <button id="importDatasetBtn" title="按上方配置逐条读入样例到当前记忆空间">逐条导入样例</button>
+          </div>
+          <p class="hint">默认读取 LoCoMo locomo10.json，StreamBench hotpotqa_distract_test_sample.jsonl，Evo-Memory data/*.json。</p>
+        </div>
+      </section>
+      <section>
+        <div class="section-head"><h2>一键切换记忆空间</h2></div>
+        <div class="body">
+          <div class="row">
+            <div><label for="workspaceInput">目标空间</label><input id="workspaceInput" value="result/memory_lab_workspace_locomo"></div>
+            <div><label for="workspacePreset">预设空间</label><select id="workspacePreset"></select></div>
+          </div>
+          <div class="controls">
+            <button id="switchWorkspaceBtn" class="secondary" title="切换到输入路径空间">切换空间</button>
+            <button id="switchPresetBtn" class="ghost" title="快速切换到选中预设空间">切换到预设</button>
+          </div>
+          <p class="hint">切换后消息、记忆事件和 Dream 输出都会落到新空间。适合对照不同数据集的进化效果。</p>
+        </div>
+      </section>
+      <section>
         <div class="section-head"><h2>触发整理</h2></div>
         <div class="body">
           <div class="row">
@@ -519,6 +778,18 @@ HTML = r"""<!doctype html>
       ];
       $("metrics").innerHTML = rows.map(([label, value]) => `<div class="metric"><b>${value}</b><span>${label}</span></div>`).join("");
       $("workspace").textContent = d.workspace ? `Workspace: ${d.workspace}` : "";
+      const presets = d.workspace_presets || [];
+      const presetDom = $("workspacePreset");
+      const keep = presetDom.value;
+      presetDom.innerHTML = presets.map(path => `<option value="${escapeHtmlAttr(path)}">${escapeHtml(path)}</option>`).join("");
+      if (presets.includes(keep)) {
+        presetDom.value = keep;
+      } else if (presets.length > 0) {
+        presetDom.value = presets[0];
+      }
+      if (!$("workspaceInput").value && d.workspace) {
+        $("workspaceInput").value = d.workspace;
+      }
     }
     function renderMessages() {
       const messages = (state.data.messages || []).slice().reverse();
@@ -549,6 +820,9 @@ HTML = r"""<!doctype html>
     function escapeHtml(text) {
       return text.replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
     }
+    function escapeHtmlAttr(value) {
+      return String(value).replace(/"/g, "&quot;");
+    }
     async function api(path, options = {}) {
       const response = await fetch(path, {
         headers: {"Content-Type": "application/json"},
@@ -574,6 +848,34 @@ HTML = r"""<!doctype html>
       await api("/api/seed", {method: "POST", body: JSON.stringify({count: 5})});
       await refresh();
     }
+    async function importDataset() {
+      const payload = {dataset: $("dataset").value, limit: Number($("datasetLimit").value || 5)};
+      setStatus(`正在导入 ${payload.dataset}`);
+      const result = await api("/api/import_dataset", {method: "POST", body: JSON.stringify(payload)});
+      setStatus(`${payload.dataset} 导入完成：本次导入 ${result.imported || 0}, 跳过 ${result.skipped || 0}`);
+      await refresh();
+    }
+    async function switchWorkspaceByPath() {
+      const target = $("workspaceInput").value.trim();
+      if (!target) {
+        setStatus("请输入目标空间路径");
+        return;
+      }
+      setStatus(`正在切换到 ${target}`);
+      const result = await api("/api/switch_workspace", {method: "POST", body: JSON.stringify({workspace: target})});
+      $("workspaceInput").value = result.workspace || target;
+      await refresh();
+    }
+    async function switchWorkspaceByPreset() {
+      const target = $("workspacePreset").value;
+      if (!target) {
+        setStatus("未检测到预设空间");
+        return;
+      }
+      setStatus(`正在切换到 ${target}`);
+      await api("/api/switch_workspace", {method: "POST", body: JSON.stringify({workspace: target})});
+      await refresh();
+    }
     async function dream(mode) {
       setStatus(`正在运行 ${mode} dream`);
       const payload = {
@@ -582,12 +884,14 @@ HTML = r"""<!doctype html>
         max_clusters: Number($("maxClusters").value || 20)
       };
       await api("/api/dream", {method: "POST", body: JSON.stringify(payload)});
-      state.active = mode === "todos" ? "latest_dream" : "latest_dream";
       await refresh();
     }
     $("sendBtn").onclick = () => sendMessage().catch(err => setStatus(`写入失败：${err.message}`));
     $("seedBtn").onclick = () => seed().catch(err => setStatus(`样例失败：${err.message}`));
     $("refreshBtn").onclick = () => refresh().catch(err => setStatus(`刷新失败：${err.message}`));
+    $("importDatasetBtn").onclick = () => importDataset().catch(err => setStatus(`导入失败：${err.message}`));
+    $("switchWorkspaceBtn").onclick = () => switchWorkspaceByPath().catch(err => setStatus(`切换失败：${err.message}`));
+    $("switchPresetBtn").onclick = () => switchWorkspaceByPreset().catch(err => setStatus(`切换失败：${err.message}`));
     $("dreamAll").onclick = () => dream("all").catch(err => setStatus(`Dream 失败：${err.message}`));
     $("dreamMemory").onclick = () => dream("memory").catch(err => setStatus(`记忆整理失败：${err.message}`));
     $("dreamSkills").onclick = () => dream("skills").catch(err => setStatus(`Skill 整理失败：${err.message}`));
