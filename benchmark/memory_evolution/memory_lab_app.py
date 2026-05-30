@@ -625,12 +625,14 @@ HTML = r"""<!doctype html>
       border-radius: 8px;
       padding: 10px;
       background: #fbfcfd;
+      color: var(--ink);
     }
     .metric button.metric-btn {
       all: unset;
       cursor: pointer;
       display: block;
       width: 100%;
+      color: var(--ink);
     }
     .metric-btn.active-overview {
       border-color: #8ed1ff;
@@ -641,7 +643,9 @@ HTML = r"""<!doctype html>
       border-color: #bcdde7;
     }
     .metric b { display: block; font-size: 20px; margin-bottom: 4px; }
-    .metric span { color: var(--muted); font-size: 12px; }
+    .metric b,
+    .metric span { color: var(--ink); }
+    .metric span { font-size: 12px; color: var(--muted); }
     .tabs {
       display: flex;
       gap: 4px;
@@ -869,7 +873,7 @@ HTML = r"""<!doctype html>
     </div>
     <div class="right">
       <section>
-        <div class="section-head"><h2>Workspace Overview</h2></div>
+        <div class="section-head"><h2>Conversation Overview</h2></div>
         <div class="body">
           <div class="metrics" id="overviewMetrics"></div>
           <p class="path" id="workspace"></p>
@@ -885,6 +889,7 @@ HTML = r"""<!doctype html>
         </div>
       </section>
       <section>
+        <div class="section-head"><h2>Dream Overview</h2></div>
         <div class="tabs" id="tabs"></div>
         <div class="body">
           <div class="section-tools">
